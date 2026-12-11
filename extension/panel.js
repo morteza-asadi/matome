@@ -1,6 +1,7 @@
 import { exportBackup, GROUP_COLORS } from './backup.mjs'
 import { planGrouping, rulePatterns, siteHostname, webUrl } from './rules.mjs'
 import { pageSearch } from './search.mjs'
+import { canAnimate, collapse, enter, flip, leave, measure, reveal } from './motion.mjs'
 
 const byId = id => document.getElementById(id)
 const nav = [...document.querySelectorAll('nav button')]
@@ -33,20 +34,36 @@ async function request(command, details = {}) {
   return response.value
 }
 
+let hideToastTimer
+// The message bar fades out first, then its text is cleared.
+function hideToast() {
+  undoAction = undefined
+  byId('toast').classList.remove('show')
+  clearTimeout(hideToastTimer)
+  hideToastTimer = setTimeout(() => {
+    byId('status').textContent = ''
+    byId('status').classList.remove('error')
+    byId('undo').hidden = true
+  }, canAnimate() ? 200 : 0)
+}
+
 function report(message, error = false, undo) {
   clearTimeout(statusTimer)
-  const status = [...document.querySelectorAll('dialog[open] .dialog-status')].at(-1) ?? byId('status')
+  const dialogStatus = [...document.querySelectorAll('dialog[open] .dialog-status')].at(-1)
+  if (dialogStatus) {
+    dialogStatus.textContent = message
+    dialogStatus.classList.toggle('error', error)
+    return
+  }
+  if (!message) return hideToast()
+  clearTimeout(hideToastTimer)
+  const status = byId('status')
   status.textContent = message
   status.classList.toggle('error', error)
-  undoAction = status.id === 'status' && message && !error ? undo : undefined
+  undoAction = !error ? undo : undefined
   byId('undo').hidden = !undoAction
-  if (message && !error) {
-    statusTimer = setTimeout(() => {
-      status.textContent = ''
-      undoAction = undefined
-      byId('undo').hidden = true
-    }, undo ? 9000 : 4500)
-  }
+  byId('toast').classList.add('show')
+  if (!error) statusTimer = setTimeout(hideToast, undo ? 9000 : 4500)
 }
 
 async function run(work) {
@@ -83,6 +100,7 @@ function setView(next) {
   renderView()
 }
 
+let lastShown
 function renderView() {
   const searching = Boolean(search.value.trim())
   const browsingTabs = view === 'open'
@@ -95,6 +113,12 @@ function renderView() {
     if (panel) panel.hidden = searching || !active
   }
   byId('results').hidden = !searching
+  const shown = searching ? 'results' : view
+  if (shown !== lastShown) {
+    lastShown = shown
+    const panel = searching ? byId('results') : byId(browsingTabs ? 'tab-browser' : view)
+    if (panel) enter(panel, 6, 160)
+  }
   if (!snapshot) return
   if (searching) renderSearch()
   else if (browsingTabs) renderTabs()
@@ -143,8 +167,29 @@ function makeDraggable(block, heading, group) {
   })
 }
 
+// Opens and closes a group with a short slide. Redrawing the list is skipped from the slide itself.
+let skipMotion = false
+async function toggleGroup(group, list, toggle) {
+  const opening = Boolean(group.collapsed)
+  if (!opening) {
+    toggle.setAttribute('aria-expanded', 'false')
+    await collapse(list)
+  }
+  collapsedByGroup.set(group.id, !opening)
+  skipMotion = true
+  renderTabs()
+  skipMotion = false
+  if (!opening) return
+  const fresh = document.getElementById(`group-tabs-${group.id}`)
+  reveal(fresh)
+  fresh?.parentElement?.querySelector('.chevron')?.animate(
+    [{ transform: 'rotate(-45deg)' }, { transform: 'rotate(45deg) translateY(-2px)' }],
+    { duration: 150, easing: 'cubic-bezier(.2, .7, .3, 1)' })
+}
+
 function section(title, rows, group) {
   const block = element('section', '', 'list-section')
+  if (group) block.dataset.flip = `g:${group.id}`
   const heading = element('div', '', 'list-heading')
   const list = element('ul', '', 'rows')
   list.append(...rows)
@@ -153,10 +198,7 @@ function section(title, rows, group) {
     const collapsed = group.collapsed
     list.id = `group-tabs-${group.id}`
     list.hidden = collapsed
-    const toggle = button('', () => {
-      collapsedByGroup.set(group.id, !collapsed)
-      renderTabs()
-    }, 'group-toggle')
+    const toggle = button('', () => toggleGroup(group, list, toggle), 'group-toggle')
     toggle.append(element('span', '', 'chevron'), element('span', title, 'group-name'), count)
     const shade = group.native ?? group.virtual
     if (shade) heading.classList.add('colored-header', shade.color)
@@ -207,6 +249,7 @@ function favicon(source) {
 
 function tabRow(tab, detail) {
   const row = element('li', '', 'page-row')
+  row.dataset.flip = `t:${tab.id}`
   const title = tab.title || tab.url || 'Untitled tab'
   const checkbox = element('input')
   checkbox.type = 'checkbox'
@@ -273,8 +316,10 @@ function renderTabs() {
     for (const group of groups) collapsedByGroup.set(group.id, !allCollapsed)
     renderTabs()
   }
+  const before = skipMotion ? undefined : measure(list)
   list.replaceChildren(...groups.map(group =>
     section(group.title, group.collapsed ? [] : group.tabs.map(tab => tabRow(tab)), group)))
+  if (before) flip(list, before)
   if (!groups.length) list.append(element('p', 'This window has no open tabs.', 'empty'))
   if (focusGroup) list.querySelector(`[data-group-toggle="${CSS.escape(focusGroup)}"]`)?.focus({ preventScroll: true })
   byId('tab-list-heading').textContent = bySite ? 'Tabs by site' : 'Open tabs'
@@ -321,9 +366,19 @@ function fillProjects(select) {
   if (options.some(option => option.value === previous)) select.value = previous
 }
 
+let trayShown = false
 function renderSelection() {
   const tray = byId('selection-tray')
-  tray.hidden = selected.size === 0
+  const showTray = selected.size > 0
+  if (showTray !== trayShown) {
+    trayShown = showTray
+    if (showTray) {
+      tray.hidden = false
+      enter(tray, 16)
+    } else {
+      leave(tray, 16).then(() => { if (!trayShown) tray.hidden = true })
+    }
+  }
   const select = byId('move-group')
   fillProjects(select)
   if (!selected.size) moveTouched = false

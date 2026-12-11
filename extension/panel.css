@@ -233,8 +233,12 @@ label { display: grid; gap: var(--s-1); font-weight: 600; }
   background: var(--ink);
   color: #fff;
   pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(calc(-1 * var(--s-2)));
+  transition: opacity .16s, transform .16s, visibility 0s .16s;
 }
-.toast:has(#status:empty) { display: none; }
+.toast.show { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
 .toast:has(#status.error) { background: var(--fill); color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 var(--ink); }
 #status { flex: 1; min-width: 0; padding-block: var(--s-1); overflow-wrap: anywhere; }
 #undo { background: #ffffff2e; color: #fff; pointer-events: auto; }
@@ -381,7 +385,7 @@ dialog form > * + *, dialog > * + * { margin-top: var(--s-3); }
 dialog::backdrop { background: #00000066; }
 
 @media (prefers-reduced-motion: reduce) {
-  button, #auto, #auto::before, .chevron { transition: none; }
+  button, #auto, #auto::before, .chevron, .toast, .list-section { transition: none; }
 }
 
 @media (forced-colors: active) {
