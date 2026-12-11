@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Matome</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <h1>Matome</h1>
+    </div>
+    <div class="search-field">
+      <label class="sr-only" for="search">Search open tabs</label>
+      <input type="search" id="search" placeholder="Search open tabs">
+    </div>
+    <nav aria-label="Organizer views">
+      <button type="button" data-view="open" aria-pressed="true" aria-controls="tab-browser">Open tabs</button>
+      <button type="button" data-view="saved" aria-pressed="false" aria-controls="saved">Groups</button>
+      <button type="button" data-view="rules" aria-pressed="false" aria-controls="rules">Rules</button>
+      <button type="button" data-view="history" aria-pressed="false" aria-controls="history">History</button>
+    </nav>
+    <div class="toast">
+      <p id="status" role="status" aria-live="polite"></p>
+      <button type="button" id="undo" hidden>Undo</button>
+    </div>
+  </header>
+  <main>
+    <section id="tab-browser" aria-label="Open tabs">
+      <div class="toolbar">
+        <div class="segmented" id="arrange" role="group" aria-label="How to list open tabs">
+          <span>View</span>
+          <button type="button" data-arrange="chrome" aria-pressed="true" title="Tabs in your current Chrome groups, unsorted">Default</button>
+          <button type="button" data-arrange="rules" aria-pressed="false" title="Sort loose tabs by your rules. Nothing changes in Chrome.">Rules</button>
+          <button type="button" data-arrange="site" aria-pressed="false" title="Sort tabs by website. Nothing changes in Chrome.">Site</button>
+        </div>
+        <div class="actions">
+          <button type="button" id="copy-all" class="icon-button icon-copy" title="Copy links to all open tabs" aria-label="Copy links to all open tabs"><span class="action-icon"></span></button>
+          <button type="button" id="close-duplicates" class="icon-button icon-layers" hidden><span class="action-icon"></span></button>
+          <button type="button" id="toggle-groups" hidden>Collapse all</button>
+        </div>
+      </div>
+      <h2 id="tab-list-heading" class="sr-only">Open tabs</h2><span id="open-count" class="sr-only"></span>
+      <div id="tab-list"></div>
+      <div class="surface tray" id="selection-tray" hidden>
+        <div class="tray-head">
+          <p id="selection-label"></p>
+          <button type="button" id="clear-selection" class="icon-button" title="Clear selection" aria-label="Clear selection"><span class="action-icon" aria-hidden="true"></span></button>
+        </div>
+        <div class="tray-move">
+          <label><span class="sr-only">Move destination</span><select id="move-group"></select></label>
+          <button type="button" id="move" class="primary">Move</button>
+        </div>
+        <div class="tray-actions">
+          <button type="button" id="ungroup" title="Remove the selected tabs from their group">Ungroup</button>
+          <button type="button" id="copy-selected">Copy links</button>
+          <button type="button" id="close-selected" title="Close the selected tabs">Close tabs</button>
+        </div>
+      </div>
+    </section>
+    <section id="saved" aria-label="Groups" hidden>
+      <div class="section-title">
+        <h2>Groups</h2>
+        <button type="button" id="new-project" aria-controls="project-form" aria-expanded="false">New group</button>
+      </div>
+      <form class="surface editor" id="project-form" hidden>
+        <h3 id="project-form-heading">New group</h3>
+        <label>Group name <input name="name" required maxlength="50" placeholder="e.g. Research"></label>
+        <fieldset class="color-picker">
+          <legend>Group color</legend>
+          <span id="selected-color" aria-hidden="true">Blue</span>
+          <div class="swatches">
+            <label class="swatch blue" title="Blue"><input type="radio" name="color" value="blue" aria-label="Blue" checked><span aria-hidden="true"></span></label>
+            <label class="swatch cyan" title="Cyan"><input type="radio" name="color" value="cyan" aria-label="Cyan"><span aria-hidden="true"></span></label>
+            <label class="swatch green" title="Green"><input type="radio" name="color" value="green" aria-label="Green"><span aria-hidden="true"></span></label>
+            <label class="swatch yellow" title="Yellow"><input type="radio" name="color" value="yellow" aria-label="Yellow"><span aria-hidden="true"></span></label>
+            <label class="swatch orange" title="Orange"><input type="radio" name="color" value="orange" aria-label="Orange"><span aria-hidden="true"></span></label>
+            <label class="swatch red" title="Red"><input type="radio" name="color" value="red" aria-label="Red"><span aria-hidden="true"></span></label>
+            <label class="swatch pink" title="Pink"><input type="radio" name="color" value="pink" aria-label="Pink"><span aria-hidden="true"></span></label>
+            <label class="swatch purple" title="Purple"><input type="radio" name="color" value="purple" aria-label="Purple"><span aria-hidden="true"></span></label>
+            <label class="swatch grey" title="Grey"><input type="radio" name="color" value="grey" aria-label="Grey"><span aria-hidden="true"></span></label>
+          </div>
+        </fieldset>
+        <label id="project-group-field" hidden>Linked open group
+          <select name="groupId"></select>
+        </label>
+        <div class="actions">
+          <button type="submit" class="primary" id="submit-project">Create group</button>
+          <button type="button" id="cancel-project">Cancel</button>
+        </div>
+      </form>
+      <div id="project-list"></div>
+    </section>
+    <section id="rules" aria-label="Grouping rules" hidden>
+      <div class="section-title"><h2>Grouping rules</h2><button type="button" id="new-rule" aria-controls="rule-form" aria-expanded="false">New rule</button></div>
+      <form class="surface editor" id="rule-form" hidden>
+        <label>Rule name <input name="name" required maxlength="60" placeholder="e.g. Research sites"></label>
+        <label>Match by
+          <select name="type">
+            <option value="domain">Domain and subdomains</option>
+            <option value="prefix">URL starts with</option>
+            <option value="title">Page title contains</option>
+          </select>
+        </label>
+        <label>Match values
+          <textarea name="patterns" required rows="3" maxlength="16000" aria-describedby="match-help" placeholder="github.com&#10;gitlab.com"></textarea>
+        </label>
+        <p id="match-help" class="muted">Enter one value per line. Any match sends the tab to this group.</p>
+        <label>Destination group <select name="projectId" required></select></label>
+        <div class="actions">
+          <button type="submit" class="primary">Save rule</button>
+          <button type="button" id="cancel-rule">Cancel</button>
+        </div>
+      </form>
+      <div id="rule-list"></div>
+    </section>
+    <section id="history" aria-label="History" hidden>
+      <div id="history-list"></div>
+      <div class="actions backup">
+        <button type="button" id="export-backup" title="Download your groups and rules as a file">Export backup</button>
+        <button type="button" id="import-backup" title="Add groups and rules from a backup file">Import backup</button>
+        <input type="file" id="import-file" accept="application/json,.json" hidden>
+      </div>
+    </section>
+    <section id="results" aria-label="Search results" hidden>
+      <h2>Search results</h2>
+      <div id="result-list"></div>
+      <div class="surface" id="site-search-tools" hidden>
+        <p class="muted">Some sites publish a name that differs from their address.</p>
+        <button type="button" class="compact" id="index-sites">Look up site names</button>
+      </div>
+    </section>
+  </main>
+  <dialog id="group-dialog" aria-labelledby="group-action-heading">
+    <form id="group-form" method="dialog">
+      <h2 id="group-action-heading"></h2>
+      <p class="muted" id="group-action-details"></p>
+      <fieldset class="project-picker">
+        <legend class="sr-only">Pages in this group</legend>
+        <label class="check-all"><input type="checkbox" id="check-all-pages"> Select all <span class="muted" id="group-selection-count"></span></label>
+        <div id="group-action-list"></div>
+      </fieldset>
+      <p class="dialog-status" role="status"></p>
+      <div class="actions">
+        <button type="submit" class="primary" id="confirm-group-action"></button>
+        <button type="button" id="cancel-group-action">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

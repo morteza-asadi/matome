@@ -1,0 +1,461 @@
+import { GROUP_COLORS as colors, mergeBackup } from './backup.mjs'
+import { captureGroups, emptyMemory, fold, forget, startSession } from './memory.mjs'
+import { normalizePatterns, rulePatterns, webUrl } from './rules.mjs'
+const emptyState = { projects: [], rules: [] }
+let pending = Promise.resolve()
+
+function enqueue(work) {
+  const result = pending.then(work)
+  pending = result.catch(() => {})
+  return result
+}
+
+async function readState() {
+  const { organizer } = await chrome.storage.local.get('organizer')
+  return organizer ?? structuredClone(emptyState)
+}
+
+function saveState(organizer) {
+  return chrome.storage.local.set({ organizer })
+}
+
+function projectById(state, id) {
+  const project = state.projects.find(item => item.id === id)
+  if (!project) throw new Error('Choose a group first.')
+  return project
+}
+
+function destinationFor(project) {
+  return { key: `project:${project.id}`, name: project.name, color: project.color }
+}
+
+function projectDetails(state, name, color, id) {
+  name = String(name ?? '').trim()
+  if (!name || name.length > 50) throw new Error('Use a group name of 1–50 characters.')
+  if (state.projects.some(project => project.id !== id && project.name.toLowerCase() === name.toLowerCase())) {
+    throw new Error('A group already uses that name.')
+  }
+  return { name, color: colors.includes(color) ? color : 'blue' }
+}
+
+async function windowTabs(windowId) {
+  const window = await chrome.windows.get(windowId)
+  if (window.incognito || window.type !== 'normal') throw new Error('Open Matome in a regular Chrome window.')
+  return chrome.tabs.query({ windowId })
+}
+
+async function managedGroups(windowId, state) {
+  const storageKey = `groups:${windowId}`
+  const { [storageKey]: stored = {} } = await chrome.storage.session.get(storageKey)
+  const groups = await chrome.tabGroups.query({ windowId })
+  const active = new Set(groups.map(group => group.id))
+  const destinations = Object.fromEntries(Object.entries(stored).filter(([, id]) => active.has(id)))
+  const claimed = new Set(Object.values(destinations))
+  for (const project of state.projects) {
+    const key = destinationFor(project).key
+    if (destinations[key] !== undefined) continue
+    const candidates = groups.filter(group => !claimed.has(group.id) &&
+      group.title?.trim().toLowerCase() === project.name.toLowerCase())
+    const matchingColor = candidates.filter(group => group.color === project.color)
+    const match = matchingColor.length === 1 ? matchingColor[0] : candidates.length === 1 ? candidates[0] : undefined
+    if (!match) continue
+    destinations[key] = match.id
+    claimed.add(match.id)
+  }
+  if (JSON.stringify(destinations) !== JSON.stringify(stored)) {
+    await chrome.storage.session.set({ [storageKey]: destinations })
+  }
+  return { storageKey, groups, destinations }
+}
+
+async function groupFor(windowId, destination) {
+  const storageKey = `groups:${windowId}`
+  const { [storageKey]: destinations = {} } = await chrome.storage.session.get(storageKey)
+  const groups = await chrome.tabGroups.query({ windowId })
+  return { storageKey, destinations, group: groups.find(group => group.id === destinations[destination.key]) }
+}
+
+async function groupTabs(windowId, tabIds, destination) {
+  if (!tabIds.length) return
+  const { storageKey, destinations, group } = await groupFor(windowId, destination)
+  if (group) {
+    await chrome.tabs.group({ tabIds, groupId: group.id })
+    return
+  }
+  const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } })
+  await chrome.storage.session.set({ [storageKey]: { ...destinations, [destination.key]: groupId } })
+  await chrome.tabGroups.update(groupId, { title: destination.name, color: destination.color })
+}
+
+function normalPage(tab) {
+  return !tab.incognito && !tab.pendingUrl && webUrl(tab.url)
+}
+
+async function closeGroupTabs(windowId, tabs, openCount) {
+  if (tabs.length === openCount) await chrome.tabs.create({ windowId })
+  let closed = 0
+  for (const tab of tabs) {
+    const current = await chrome.tabs.get(tab.id).catch(() => null)
+    if (current?.windowId !== windowId || current.groupId !== tab.groupId ||
+        current.url !== tab.url || current.pendingUrl || current.pinned) continue
+    closed += await chrome.tabs.remove(current.id).then(() => 1, () => 0)
+  }
+  return closed
+}
+
+async function bookmarkGroup(title, tabs) {
+  if (!await chrome.permissions.contains({ permissions: ['bookmarks'] })) {
+    throw new Error('Allow bookmark access to add pages to Chrome bookmarks.')
+  }
+  const { bookmarkFolderId } = await chrome.storage.local.get('bookmarkFolderId')
+  let folder = bookmarkFolderId && (await chrome.bookmarks.get(bookmarkFolderId).catch(() => []))[0]
+  if (!folder || folder.url || folder.unmodifiable) {
+    folder = await chrome.bookmarks.create({ title: 'Matome' })
+    await chrome.storage.local.set({ bookmarkFolderId: folder.id })
+  }
+  const titleToUse = title || 'Saved group'
+  const folders = await chrome.bookmarks.getChildren(folder.id)
+  const group = folders.find(item => !item.url && !item.unmodifiable && item.title === titleToUse)
+    ?? await chrome.bookmarks.create({ parentId: folder.id, title: titleToUse })
+  const existing = new Set((await chrome.bookmarks.getChildren(group.id)).map(item => item.url))
+  let added = 0
+  for (const { url, title } of tabs) {
+    if (existing.has(url)) continue
+    await chrome.bookmarks.create({ parentId: group.id, title: title || url, url })
+    existing.add(url)
+    added++
+  }
+  return added
+}
+
+function readSiteLabel() {
+  const siteName = document.querySelector('meta[property="og:site_name" i]')?.content?.trim()
+    || document.querySelector('meta[name="application-name" i]')?.content?.trim()
+  return { url: location.href, siteName: siteName?.slice(0, 120) }
+}
+
+async function indexSiteNames(windowId) {
+  if (!chrome.scripting) throw new Error('Allow access to the open websites to look up their names.')
+  const { siteNames = {} } = await chrome.storage.local.get('siteNames')
+  const names = new Map(Object.entries(siteNames))
+  const candidates = new Map()
+  for (const tab of await windowTabs(windowId)) {
+    const url = webUrl(tab.url)
+    if (!url || tab.pendingUrl || names.has(url.host)) continue
+    if (!candidates.has(url.host)) candidates.set(url.host, [])
+    const tabs = candidates.get(url.host)
+    if (url.pathname === '/') tabs.unshift(tab.id)
+    else tabs.push(tab.id)
+  }
+  const discovered = await Promise.all([...candidates].map(async ([host, tabIds]) => {
+    for (const tabId of tabIds) {
+      const [entry] = await chrome.scripting.executeScript({
+        target: { tabId }, func: readSiteLabel
+      }).catch(() => [])
+      const result = entry?.result
+      if (result?.siteName && webUrl(result.url)?.host === host) return [host, result.siteName]
+    }
+  }))
+  const found = discovered.filter(Boolean)
+  if (found.length) {
+    for (const [host, siteName] of found) names.set(host, siteName)
+    await chrome.storage.local.set({ siteNames: Object.fromEntries(names) })
+  }
+  return found.length
+}
+
+async function readMemory() {
+  const { memory } = await chrome.storage.local.get('memory')
+  return memory ?? emptyMemory()
+}
+
+// Records the groups open right now, so closed groups and past sessions can be reopened.
+async function captureNow() {
+  const windows = (await chrome.windows.getAll({ windowTypes: ['normal'] })).filter(window => !window.incognito)
+  const groups = []
+  const tabs = []
+  for (const window of windows) {
+    groups.push(...await chrome.tabGroups.query({ windowId: window.id }))
+    tabs.push(...await chrome.tabs.query({ windowId: window.id }))
+  }
+  const now = Date.now()
+  let memory = await readMemory()
+  const { booted } = await chrome.storage.session.get('booted')
+  if (!booted) {
+    memory = startSession(memory, now)
+    await chrome.storage.session.set({ booted: true })
+  }
+  await chrome.storage.local.set({ memory: fold(memory, captureGroups(groups, tabs), now) })
+}
+
+let captureTimer
+function scheduleCapture() {
+  clearTimeout(captureTimer)
+  captureTimer = setTimeout(() => enqueue(captureNow).catch(console.error), 2000)
+}
+
+async function undoRecords(windowId, tabs) {
+  const groups = new Map((await chrome.tabGroups.query({ windowId })).map(group => [group.id, group]))
+  return tabs.map(tab => ({
+    tabId: tab.id,
+    groupId: tab.groupId,
+    title: groups.get(tab.groupId)?.title,
+    color: groups.get(tab.groupId)?.color
+  }))
+}
+
+async function reopenGroup(windowId, data) {
+  const tabs = await windowTabs(windowId)
+  const title = String(data?.title ?? '').slice(0, 50)
+  const color = colors.includes(data?.color) ? data.color : 'grey'
+  const group = title ? (await chrome.tabGroups.query({ windowId })).find(item => item.title === title) : undefined
+  const tabIds = []
+  const used = new Set()
+  let skipped = 0
+  for (const page of Array.isArray(data?.tabs) ? data.tabs.slice(0, 200) : []) {
+    if (!webUrl(page?.url)) continue
+    if (group && tabs.some(tab => tab.url === page.url && tab.groupId === group.id)) {
+      skipped++
+      continue
+    }
+    const loose = tabs.find(tab => tab.url === page.url && tab.groupId === -1 && !tab.pinned && !used.has(tab.id))
+    if (!loose && tabs.some(tab => tab.url === page.url)) {
+      skipped++
+      continue
+    }
+    const tab = loose ?? await chrome.tabs.create({ windowId, url: page.url, active: false })
+    used.add(tab.id)
+    tabIds.push(tab.id)
+  }
+  if (tabIds.length) {
+    if (group) await chrome.tabs.group({ tabIds, groupId: group.id })
+    else {
+      const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } })
+      await chrome.tabGroups.update(groupId, { title, color })
+    }
+  }
+  return { restored: tabIds.length, skipped }
+}
+
+const commands = {
+  async snapshot({ windowId }, state) {
+    const tabs = await windowTabs(windowId)
+    const { groups, destinations: managed } = await managedGroups(windowId, state)
+    const { siteNames = {} } = await chrome.storage.local.get('siteNames')
+    return { ...state, tabs, groups, managed, siteNames }
+  },
+  indexSites({ windowId }) {
+    return indexSiteNames(windowId)
+  },
+  async createProject({ name, color }, state) {
+    const id = crypto.randomUUID()
+    state.projects.push({ id, ...projectDetails(state, name, color) })
+    await saveState(state)
+    return id
+  },
+  async editProject({ windowId, projectId, name, color, groupId }, state) {
+    const project = projectById(state, projectId)
+    const details = projectDetails(state, name, color, projectId)
+    const key = destinationFor(project).key
+    const windows = await chrome.windows.getAll({ windowTypes: ['normal'] })
+    const contexts = await Promise.all(windows.filter(window => !window.incognito).map(async window => ({
+      windowId: window.id, ...await managedGroups(window.id, state)
+    })))
+    const current = contexts.find(context => context.windowId === windowId)
+    if (groupId !== undefined) {
+      if (!current?.groups.some(group => group.id === groupId)) {
+        throw new Error('That open group is no longer in this window.')
+      }
+      if (Object.entries(current.destinations).some(([destination, id]) =>
+        destination !== key && destination.startsWith('project:') && id === groupId)) {
+        throw new Error('That open group is already linked to another group.')
+      }
+      for (const [destination, id] of Object.entries(current.destinations)) {
+        if (id === groupId && destination !== key) delete current.destinations[destination]
+      }
+      current.destinations[key] = groupId
+      await chrome.storage.session.set({ [current.storageKey]: current.destinations })
+    }
+    Object.assign(project, details)
+    await saveState(state)
+    const updated = await Promise.allSettled(contexts
+      .filter(context => context.destinations[key] !== undefined)
+      .map(context => chrome.tabGroups.update(context.destinations[key], { title: details.name, color: details.color })))
+    return updated.filter(result => result.status === 'rejected').length
+  },
+  async deleteProject({ projectId }, state) {
+    const project = projectById(state, projectId)
+    const rules = state.rules.filter(rule => rule.projectId === projectId)
+    state.projects = state.projects.filter(item => item.id !== projectId)
+    state.rules = state.rules.filter(rule => rule.projectId !== projectId)
+    await saveState(state)
+    // Forget the link to its Chrome tab group. The tabs and the tab group stay as they are.
+    const key = `project:${projectId}`
+    const links = {}
+    for (const [name, value] of Object.entries(await chrome.storage.session.get(null))) {
+      if (name.startsWith('groups:') && value?.[key] !== undefined) {
+        const { [key]: removed, ...rest } = value
+        links[name] = rest
+      }
+    }
+    await chrome.storage.session.set(links)
+    return {
+      project: { name: project.name, color: project.color },
+      rules: rules.map(rule => ({
+        name: rule.name, type: rule.type, patterns: rulePatterns(rule), enabled: rule.enabled, group: project.name
+      }))
+    }
+  },
+  async restoreProject({ deleted }, state) {
+    const result = mergeBackup(state, { app: 'matome', groups: [deleted?.project], rules: deleted?.rules ?? [] }, () => crypto.randomUUID())
+    await saveState(state)
+    return result
+  },
+  async saveRule({ input }, state) {
+    const name = String(input.name ?? '').trim()
+    if (!name || name.length > 60) throw new Error('Use a rule name of 1–60 characters.')
+    projectById(state, input.projectId)
+    const patterns = normalizePatterns(input.type, input.patterns)
+    const index = state.rules.findIndex(rule => rule.id === input.id)
+    if (input.id && index === -1) throw new Error('This rule was deleted. Start a new rule.')
+    const rule = {
+      id: input.id || crypto.randomUUID(), name, type: input.type, patterns,
+      projectId: input.projectId, enabled: index < 0 || state.rules[index].enabled
+    }
+    if (index < 0) state.rules.push(rule)
+    else state.rules[index] = rule
+    await saveState(state)
+  },
+  async updateRule({ id, action }, state) {
+    const index = state.rules.findIndex(rule => rule.id === id)
+    if (index === -1) return
+    if (action === 'delete') state.rules.splice(index, 1)
+    if (action === 'toggle') state.rules[index].enabled = !state.rules[index].enabled
+    if (action === 'up' && index > 0) {
+      const [rule] = state.rules.splice(index, 1)
+      state.rules.splice(index - 1, 0, rule)
+    }
+    await saveState(state)
+  },
+  async moveTabs({ windowId, ids, projectId }, state) {
+    const project = projectById(state, projectId)
+    const tabs = (await windowTabs(windowId)).filter(tab => ids.includes(tab.id) && !tab.pinned && normalPage(tab))
+    if (tabs.length) await managedGroups(windowId, state)
+    const undo = await undoRecords(windowId, tabs)
+    await groupTabs(windowId, tabs.map(tab => tab.id), destinationFor(project))
+    return { count: tabs.length, undo }
+  },
+  async ungroupTabs({ windowId, ids }) {
+    const tabs = (await windowTabs(windowId)).filter(tab => ids.includes(tab.id) && tab.groupId !== -1)
+    if (!tabs.length) return { count: 0, undo: [] }
+    const undo = await undoRecords(windowId, tabs)
+    await chrome.tabs.ungroup(tabs.map(tab => tab.id))
+    return { count: tabs.length, undo }
+  },
+  // Reorder one Chrome tab group so it sits before or after another group.
+  async moveGroup({ windowId, groupId, targetId, after }) {
+    if (groupId === targetId) return { moved: false }
+    const tabs = (await windowTabs(windowId)).sort((left, right) => left.index - right.index)
+    const mine = tabs.filter(tab => tab.groupId === groupId)
+    const theirs = tabs.filter(tab => tab.groupId === targetId)
+    if (!mine.length || !theirs.length) throw new Error('That group changed. Try again.')
+    // The slot, counted as if the moved group were not there.
+    const slot = after ? theirs.at(-1).index + 1 : theirs[0].index
+    const index = slot - (mine[0].index < slot ? mine.length : 0)
+    await chrome.tabGroups.move(groupId, { windowId, index })
+    return { moved: true }
+  },
+  async undoMove({ windowId, undo }) {
+    const groups = new Map((await chrome.tabGroups.query({ windowId })).map(group => [group.id, group]))
+    const recreate = new Map()
+    let restored = 0
+    for (const { tabId, groupId, title, color } of Array.isArray(undo) ? undo.slice(0, 500) : []) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null)
+      if (tab?.windowId !== windowId || tab.pinned) continue
+      if (groupId === -1) await chrome.tabs.ungroup(tabId)
+      else if (groups.has(groupId)) await chrome.tabs.group({ tabIds: [tabId], groupId })
+      else {
+        const entry = recreate.get(groupId) ?? { tabIds: [], title: String(title ?? '').slice(0, 50), color }
+        entry.tabIds.push(tabId)
+        recreate.set(groupId, entry)
+        continue
+      }
+      restored++
+    }
+    // A group disappears when its last tab leaves, so bring it back with its name and color.
+    for (const { tabIds, title, color } of recreate.values()) {
+      const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } })
+      await chrome.tabGroups.update(groupId, { title, color: colors.includes(color) ? color : 'grey' })
+      restored += tabIds.length
+    }
+    return restored
+  },
+  async history() {
+    const { closed, sessions } = await readMemory()
+    return { closed, sessions }
+  },
+  async reopen({ windowId, groups }) {
+    let restored = 0
+    let skipped = 0
+    for (const group of Array.isArray(groups) ? groups.slice(0, 50) : []) {
+      const result = await reopenGroup(windowId, group)
+      restored += result.restored
+      skipped += result.skipped
+    }
+    return { restored, skipped }
+  },
+  async forget({ kind, key }) {
+    await chrome.storage.local.set({ memory: forget(await readMemory(), kind, key) })
+  },
+  async importBackup({ data }, state) {
+    const result = mergeBackup(state, data, () => crypto.randomUUID())
+    await saveState(state)
+    return result
+  },
+  async groupAction({ windowId, action, source, selection }) {
+    if (!['bookmark', 'close'].includes(action)) throw new Error('Choose a group action.')
+    const current = await windowTabs(windowId)
+    const selected = new Map(selection.map(tab => [tab.id, tab]))
+    const tabs = current.filter(tab => {
+      const expected = selected.get(tab.id)
+      return expected?.url === tab.url && expected?.groupId === tab.groupId &&
+        normalPage(tab) && (action !== 'close' || !tab.pinned)
+    })
+    if (!tabs.length) throw new Error('The selected pages changed or closed. Reopen this checklist to try again.')
+    if (action === 'bookmark') {
+      const added = await bookmarkGroup(source.title, tabs)
+      return { added, available: tabs.length }
+    }
+    const closed = await closeGroupTabs(windowId, tabs, current.length)
+    return { closed, available: tabs.length }
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (sender.url !== chrome.runtime.getURL('panel.html') || !Object.hasOwn(commands, message?.command)) return
+  enqueue(async () => commands[message.command](message, await readState()))
+    .then(value => respond({ value }), error => respond({ error: error.message }))
+  return true
+})
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error)
+  scheduleCapture()
+})
+
+chrome.windows.onRemoved.addListener(windowId => {
+  enqueue(() => chrome.storage.session.remove(`groups:${windowId}`)).catch(console.error)
+  scheduleCapture()
+})
+
+chrome.runtime.onStartup.addListener(scheduleCapture)
+chrome.tabs.onCreated.addListener(scheduleCapture)
+chrome.tabs.onRemoved.addListener(scheduleCapture)
+chrome.tabs.onAttached.addListener(scheduleCapture)
+chrome.tabs.onDetached.addListener(scheduleCapture)
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.groupId !== undefined || change.url || change.status === 'complete') scheduleCapture()
+})
+chrome.tabGroups.onCreated.addListener(scheduleCapture)
+chrome.tabGroups.onUpdated.addListener(scheduleCapture)
+chrome.tabGroups.onRemoved.addListener(scheduleCapture)
