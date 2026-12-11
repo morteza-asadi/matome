@@ -513,46 +513,36 @@ function eligibleForGroupAction(tab, action) {
   return Boolean(webUrl(tab.url)) && !tab.pendingUrl && (action !== 'close' || !tab.pinned)
 }
 
-// One duplicated page: pick which copy stays, the others close.
+// One duplicated page: tick the copies to close. At least one copy always stays.
 function duplicateChoice({ keep, extras }, index) {
   const copies = [keep, ...extras].sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
-  const locked = copies.some(tab => tab.pinned)
   const block = element('div', '', 'dup-set')
-  block.setAttribute('role', 'radiogroup')
   const head = element('div', '', 'page-content')
   head.append(element('span', keep.title || keep.url, 'page-name'), element('span', urlLabel(keep.url), 'page-detail'))
-  head.id = `dup-title-${index}`
-  block.setAttribute('aria-labelledby', head.id)
   block.append(head)
-  const refresh = () => {
-    for (const row of block.querySelectorAll('.page-option')) {
-      const stays = row.querySelector('input[type="radio"]').checked
-      row.querySelector('input[name="tabIds"]').checked = !stays && !row.querySelector('input[name="tabIds"]').disabled
-      const badge = row.querySelector('.tag')
-      badge.textContent = stays ? 'Stays open' : 'Closes'
-      badge.classList.toggle('tag-keep', stays)
-      row.classList.toggle('closing', !stays)
-    }
-  }
-  for (const tab of copies) {
+  const rows = copies.map(tab => {
     const row = element('label', '', 'page-option')
-    const radio = element('input')
-    radio.type = 'radio'
-    radio.name = `keep-${index}`
-    radio.value = tab.id
-    radio.checked = tab.id === keep.id
-    radio.disabled = locked
-    const closer = element('input', '', 'sr-only')
-    closer.type = 'checkbox'
-    closer.name = 'tabIds'
-    closer.value = tab.id
-    closer.disabled = Boolean(tab.pinned)
-    closer.tabIndex = -1
-    closer.setAttribute('aria-hidden', 'true')
+    const box = element('input')
+    box.type = 'checkbox'
+    box.name = 'tabIds'
+    box.value = tab.id
+    box.checked = tab.id !== keep.id && !tab.pinned
     const where = element('span', '', 'page-content')
     where.append(element('span', whereIs(tab), 'page-name'))
-    row.append(radio, closer, where, element('span', '', 'tag tag-neutral'))
+    row.append(box, where, element('span', '', 'tag tag-neutral'))
     block.append(row)
+    return { tab, row, box }
+  })
+  const refresh = () => {
+    const closing = rows.filter(item => item.box.checked).length
+    for (const { tab, row, box } of rows) {
+      // The last copy that is not ticked can't be ticked, so the page is never closed completely.
+      box.disabled = Boolean(tab.pinned) || (!box.checked && closing === rows.length - 1)
+      const badge = row.querySelector('.tag')
+      badge.textContent = box.checked ? 'Closes' : 'Stays open'
+      badge.classList.toggle('tag-keep', !box.checked)
+      row.classList.toggle('closing', box.checked)
+    }
   }
   block.addEventListener('change', refresh)
   refresh()
@@ -1031,7 +1021,7 @@ byId('close-duplicates').addEventListener('click', () => run(async () => {
   openGroupAction('close', {
     title: 'duplicates',
     heading: 'Close duplicate tabs',
-    details: 'These pages are open more than once. Choose the copy to keep. The others close.',
+    details: 'These pages are open more than once. Tick the copies to close. At least one copy of each page stays open.',
     sets
   }, sets.flatMap(set => [set.keep, ...set.extras]))
 }))
