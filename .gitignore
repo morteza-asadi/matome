@@ -1,0 +1,29 @@
+# Private project notes
+CHANGELOG.md
+ROADMAP.md
+
+# Local tooling and agent state
+.codex/
+.claude/
+board.db.json
+
+# Dependencies and build output
+node_modules/
+dist/
+*.zip
+*.crx
+*.pem
+
+# Secrets and local config
+.env
+.env.*
+*.local
+
+# Logs and OS/editor files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
