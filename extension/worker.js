@@ -1,5 +1,5 @@
 import { GROUP_COLORS as colors, mergeBackup } from './backup.mjs'
-import { captureGroups, emptyMemory, fold, forget, startSession } from './memory.mjs'
+import { captureGroups, emptyMemory, fold, forget, startSession, tidySessions } from './memory.mjs'
 import { normalizePatterns, rulePatterns, webUrl } from './rules.mjs'
 const emptyState = { projects: [], rules: [] }
 let pending = Promise.resolve()
@@ -180,11 +180,13 @@ async function captureNow() {
   }
   const now = Date.now()
   let memory = await readMemory()
-  const { booted } = await chrome.storage.session.get('booted')
-  if (!booted) {
+  // Only a real browser start files a session. Reloading the extension does not.
+  const { archiveNext } = await chrome.storage.local.get('archiveNext')
+  if (archiveNext) {
     memory = startSession(memory, now)
-    await chrome.storage.session.set({ booted: true })
+    await chrome.storage.local.remove('archiveNext')
   }
+  memory = { ...memory, sessions: tidySessions(memory.sessions) }
   await chrome.storage.local.set({ memory: fold(memory, captureGroups(groups, tabs), now) })
 }
 
@@ -448,7 +450,9 @@ chrome.windows.onRemoved.addListener(windowId => {
   scheduleCapture()
 })
 
-chrome.runtime.onStartup.addListener(scheduleCapture)
+chrome.runtime.onStartup.addListener(() => {
+  chrome.storage.local.set({ archiveNext: true }).then(scheduleCapture, console.error)
+})
 chrome.tabs.onCreated.addListener(scheduleCapture)
 chrome.tabs.onRemoved.addListener(scheduleCapture)
 chrome.tabs.onAttached.addListener(scheduleCapture)

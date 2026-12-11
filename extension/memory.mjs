@@ -37,12 +37,28 @@ export function fold(memory, captured, now) {
   return { ...memory, current: captured, closed }
 }
 
-// Called once per browser session: the groups that were open last time become a past session.
+// Two sessions are the same when they hold the same groups with the same pages.
+const sessionKey = groups => JSON.stringify(groups
+  .map(group => [group.title, group.color, group.tabs.map(page => page.url).sort()])
+  .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))))
+
+// Keeps the newest copy of each distinct session, newest first.
+export function tidySessions(sessions) {
+  const seen = new Set()
+  return [...sessions].sort((left, right) => right.at - left.at).filter(session => {
+    const key = sessionKey(session.groups)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }).slice(0, LIMITS.sessions)
+}
+
+// Called when the browser starts: the groups that were open last time become a past session.
 export function startSession(memory, now) {
   const groups = memory.current.map(({ id, ...group }) => group)
   const sessions = groups.length
-    ? [{ id: String(now), at: now, groups }, ...memory.sessions].slice(0, LIMITS.sessions)
-    : memory.sessions
+    ? tidySessions([{ id: String(now), at: now, groups }, ...memory.sessions])
+    : tidySessions(memory.sessions)
   return { ...memory, current: [], sessions }
 }
 
