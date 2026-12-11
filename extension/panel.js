@@ -247,6 +247,7 @@ function favicon(source) {
   return image
 }
 
+let duplicateIds = new Set()
 function tabRow(tab, detail) {
   const row = element('li', '', 'page-row')
   row.dataset.flip = `t:${tab.id}`
@@ -270,6 +271,7 @@ function tabRow(tab, detail) {
     row.setAttribute('aria-current', 'true')
   }
   if (tab.pinned) row.append(element('span', 'Pinned', 'tag tag-neutral'))
+  if (duplicateIds.has(tab.id)) row.append(element('span', 'Duplicate', 'tag tag-neutral'))
   return row
 }
 
@@ -316,6 +318,7 @@ function renderTabs() {
     for (const group of groups) collapsedByGroup.set(group.id, !allCollapsed)
     renderTabs()
   }
+  duplicateIds = new Set(duplicateTabs().map(tab => tab.id))
   const before = skipMotion ? undefined : measure(list)
   list.replaceChildren(...groups.map(group =>
     section(group.title, group.collapsed ? [] : group.tabs.map(tab => tabRow(tab)), group)))
@@ -329,27 +332,40 @@ function renderTabs() {
   byId('open-count').textContent = String(snapshot.tabs.length)
   const extras = duplicateTabs()
   const cleanup = byId('close-duplicates')
-  cleanup.hidden = !extras.length
-  cleanup.title = `Close ${extras.length} duplicate ${extras.length === 1 ? 'tab' : 'tabs'}`
+  cleanup.disabled = !extras.length
+  cleanup.title = extras.length
+    ? `Close ${extras.length} duplicate ${extras.length === 1 ? 'tab' : 'tabs'}`
+    : 'No duplicate tabs'
   cleanup.setAttribute('aria-label', cleanup.title)
   renderSelection()
 }
 
-// Extra copies of a page that is open more than once. The pinned or grouped copy is kept.
-function duplicateTabs() {
+// Pages that are open more than once. The pinned or grouped copy is kept, the others are extras.
+function duplicateSets() {
   const byUrl = new Map()
   for (const tab of snapshot.tabs) {
     if (!webUrl(tab.url) || tab.pendingUrl) continue
     const key = tab.url.split('#')[0]
     byUrl.set(key, [...(byUrl.get(key) ?? []), tab])
   }
-  const extras = []
+  const sets = []
   for (const copies of byUrl.values()) {
     if (copies.length < 2) continue
     const keep = copies.find(tab => tab.pinned) ?? copies.find(tab => tab.groupId !== -1) ?? copies[0]
-    extras.push(...copies.filter(tab => tab !== keep && !tab.pinned))
+    const extras = copies.filter(tab => tab !== keep && !tab.pinned)
+    if (extras.length) sets.push({ keep, extras })
   }
-  return extras
+  return sets
+}
+
+const duplicateTabs = () => duplicateSets().flatMap(set => set.extras)
+
+// Where a tab lives, so two copies of one page can be told apart.
+function whereIs(tab) {
+  const place = tab.pinned ? 'Pinned'
+    : tab.groupId === -1 ? 'Ungrouped'
+    : snapshot.groups.find(group => group.id === tab.groupId)?.title || 'a group'
+  return Number.isInteger(tab.index) ? `${place}, tab ${tab.index + 1}` : place
 }
 
 // The group that your rules choose for the selected tabs, when they all agree.
@@ -517,6 +533,8 @@ function openGroupAction(action, source, tabs) {
     const title = tab.title || tab.url || 'Untitled tab'
     const details = element('span', '', 'page-content')
     details.append(element('span', title, 'page-name'), element('span', urlLabel(tab.url), 'page-detail'))
+    const note = source.notes?.get(tab.id)
+    if (note) details.append(element('span', note, 'page-detail dup-note'))
     choice.append(checkbox, details)
     return choice
   }))
@@ -955,13 +973,16 @@ byId('close-selected').addEventListener('click', () => {
   }, tabs)
 })
 byId('close-duplicates').addEventListener('click', () => run(async () => {
-  const extras = duplicateTabs()
-  if (!extras.length) throw new Error('There are no duplicate tabs.')
+  const sets = duplicateSets()
+  if (!sets.length) throw new Error('There are no duplicate tabs.')
+  const notes = new Map(sets.flatMap(({ keep, extras }) => extras.map(tab =>
+    [tab.id, `Closes the copy in ${whereIs(tab)} · keeps the one in ${whereIs(keep)}`])))
   openGroupAction('close', {
     title: 'duplicates',
     heading: 'Close duplicate tabs',
-    details: 'These pages are open more than once. The pinned or grouped copy is kept.'
-  }, extras)
+    details: 'These pages are open more than once. Each row shows the copy that closes and the one that stays. A pinned or grouped copy is kept first.',
+    notes
+  }, sets.flatMap(set => set.extras))
 }))
 byId('export-backup').addEventListener('click', () => {
   const file = new Blob([JSON.stringify(exportBackup(snapshot), null, 2)], { type: 'application/json' })
