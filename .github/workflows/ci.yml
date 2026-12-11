@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+      - name: Check manifest
+        run: |
+          node -e "
+            const m = JSON.parse(require('fs').readFileSync('extension/manifest.json', 'utf8'));
+            if (m.manifest_version !== 3) throw new Error('manifest_version must be 3');
+            if (!/^\d+\.\d+\.\d+$/.test(m.version)) throw new Error('version must look like 1.2.3');
+            for (const file of [m.background?.service_worker, m.side_panel?.default_path]) {
+              if (!require('fs').existsSync('extension/' + file)) throw new Error('Missing ' + file);
+            }
+          "
+
+  commits:
+    # Every commit in a pull request must follow Conventional Commits.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check commit messages
+        run: |
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._-]+\))?!?: .+'
+          bad=0
+          while IFS= read -r subject; do
+            if ! [[ "$subject" =~ $pattern ]]; then
+              echo "Not a conventional commit: $subject"
+              bad=1
+            fi
+          done < <(git log --no-merges --format=%s "origin/${{ github.base_ref }}..HEAD")
+          exit $bad

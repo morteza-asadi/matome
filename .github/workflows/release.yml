@@ -1,0 +1,50 @@
+name: Release
+
+# Push a tag such as v0.7.0 to publish that version to the Chrome Web Store.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Tag must match the manifest version
+        run: |
+          manifest=$(node -p "require('./extension/manifest.json').version")
+          if [ "v$manifest" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match manifest version $manifest"
+            exit 1
+          fi
+
+      - run: npm test
+
+      - name: Build the package
+        run: |
+          mkdir -p dist
+          (cd extension && zip -r -X "../dist/matome-${GITHUB_REF_NAME}.zip" . -x '*.DS_Store')
+
+      - name: Upload and publish to the Chrome Web Store
+        env:
+          EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
+          CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+        run: |
+          npx --yes chrome-webstore-upload-cli@3 upload \
+            --source "dist/matome-${GITHUB_REF_NAME}.zip" \
+            --auto-publish
+
+      - name: Create the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true
