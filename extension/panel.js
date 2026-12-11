@@ -513,6 +513,52 @@ function eligibleForGroupAction(tab, action) {
   return Boolean(webUrl(tab.url)) && !tab.pendingUrl && (action !== 'close' || !tab.pinned)
 }
 
+// One duplicated page: pick which copy stays, the others close.
+function duplicateChoice({ keep, extras }, index) {
+  const copies = [keep, ...extras].sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
+  const locked = copies.some(tab => tab.pinned)
+  const block = element('div', '', 'dup-set')
+  block.setAttribute('role', 'radiogroup')
+  const head = element('div', '', 'page-content')
+  head.append(element('span', keep.title || keep.url, 'page-name'), element('span', urlLabel(keep.url), 'page-detail'))
+  head.id = `dup-title-${index}`
+  block.setAttribute('aria-labelledby', head.id)
+  block.append(head)
+  const refresh = () => {
+    for (const row of block.querySelectorAll('.page-option')) {
+      const stays = row.querySelector('input[type="radio"]').checked
+      row.querySelector('input[name="tabIds"]').checked = !stays && !row.querySelector('input[name="tabIds"]').disabled
+      const badge = row.querySelector('.tag')
+      badge.textContent = stays ? 'Stays open' : 'Closes'
+      badge.classList.toggle('tag-keep', stays)
+      row.classList.toggle('closing', !stays)
+    }
+  }
+  for (const tab of copies) {
+    const row = element('label', '', 'page-option')
+    const radio = element('input')
+    radio.type = 'radio'
+    radio.name = `keep-${index}`
+    radio.value = tab.id
+    radio.checked = tab.id === keep.id
+    radio.disabled = locked
+    const closer = element('input', '', 'sr-only')
+    closer.type = 'checkbox'
+    closer.name = 'tabIds'
+    closer.value = tab.id
+    closer.disabled = Boolean(tab.pinned)
+    closer.tabIndex = -1
+    closer.setAttribute('aria-hidden', 'true')
+    const where = element('span', '', 'page-content')
+    where.append(element('span', whereIs(tab), 'page-name'))
+    row.append(radio, closer, where, element('span', '', 'tag tag-neutral'))
+    block.append(row)
+  }
+  block.addEventListener('change', refresh)
+  refresh()
+  return block
+}
+
 function openGroupAction(action, source, tabs) {
   report('')
   groupAction = { action, source, tabs }
@@ -522,6 +568,13 @@ function openGroupAction(action, source, tabs) {
     : `Close selected tabs in “${source.title}”.`)
   const hasSelection = tabs.some(tab => selected.has(tab.id))
   const list = byId('group-action-list')
+  byId('check-all-pages').closest('.check-all').hidden = Boolean(source.sets)
+  if (source.sets) {
+    list.replaceChildren(...source.sets.map(duplicateChoice))
+    updateGroupChecklist()
+    groupDialog.showModal()
+    return
+  }
   list.replaceChildren(...tabs.map(tab => {
     const choice = element('label', '', 'page-option')
     const checkbox = element('input')
@@ -533,8 +586,6 @@ function openGroupAction(action, source, tabs) {
     const title = tab.title || tab.url || 'Untitled tab'
     const details = element('span', '', 'page-content')
     details.append(element('span', title, 'page-name'), element('span', urlLabel(tab.url), 'page-detail'))
-    const note = source.notes?.get(tab.id)
-    if (note) details.append(element('span', note, 'page-detail dup-note'))
     choice.append(checkbox, details)
     return choice
   }))
@@ -548,7 +599,9 @@ function updateGroupChecklist() {
   const checkAll = byId('check-all-pages')
   checkAll.checked = count > 0 && count === entries.length
   checkAll.indeterminate = count > 0 && count < entries.length
-  byId('group-selection-count').textContent = `${count} of ${entries.length} selected`
+  byId('group-selection-count').textContent = groupAction.source.sets
+    ? `${count} will close`
+    : `${count} of ${entries.length} selected`
   const confirm = byId('confirm-group-action')
   confirm.disabled = count === 0
   confirm.textContent = groupActionLabels[groupAction.action]
@@ -975,14 +1028,12 @@ byId('close-selected').addEventListener('click', () => {
 byId('close-duplicates').addEventListener('click', () => run(async () => {
   const sets = duplicateSets()
   if (!sets.length) throw new Error('There are no duplicate tabs.')
-  const notes = new Map(sets.flatMap(({ keep, extras }) => extras.map(tab =>
-    [tab.id, `Closes the copy in ${whereIs(tab)} · keeps the one in ${whereIs(keep)}`])))
   openGroupAction('close', {
     title: 'duplicates',
     heading: 'Close duplicate tabs',
-    details: 'These pages are open more than once. Each row shows the copy that closes and the one that stays. A pinned or grouped copy is kept first.',
-    notes
-  }, sets.flatMap(set => set.extras))
+    details: 'These pages are open more than once. Choose the copy to keep. The others close.',
+    sets
+  }, sets.flatMap(set => [set.keep, ...set.extras]))
 }))
 byId('export-backup').addEventListener('click', () => {
   const file = new Blob([JSON.stringify(exportBackup(snapshot), null, 2)], { type: 'application/json' })
