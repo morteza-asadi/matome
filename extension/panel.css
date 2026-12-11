@@ -80,10 +80,9 @@ ul { padding: 0; margin: 0; list-style: none; }
 }
 .brand-mark {
   display: block;
-  width: 28px;
-  height: 19px;
-  border-radius: 6px 6px 2px 2px;
-  background: linear-gradient(90deg, #111 0 34%, #8c8c94 34% 67%, #d0d0d5 67%);
+  width: calc(var(--control) + var(--s-1));
+  height: calc(var(--control) + var(--s-1));
+  background: url("icons/icon-48.png") center / contain no-repeat;
 }
 .search-field { position: relative; }
 .search-field::before, .search-field::after { content: ""; position: absolute; pointer-events: none; }
