@@ -11,6 +11,7 @@ const ruleForm = byId('rule-form')
 const groupDialog = byId('group-dialog')
 const groupForm = byId('group-form')
 const selected = new Set()
+let savingGroupId
 const collapsedByGroup = new Map()
 let arrange = ['chrome', 'rules', 'site'].includes(localStorage.getItem('arrange')) ? localStorage.getItem('arrange') : 'chrome'
 const { id: windowId } = await chrome.windows.getCurrent()
@@ -211,9 +212,11 @@ function section(title, rows, group) {
     heading.append(label)
     if (group.native && arrange === 'chrome') makeDraggable(block, heading, group)
     if (group.native || String(group.id).startsWith('site:')) {
-      heading.append(groupButtons({
+      const actions = groupButtons({
         title, groupId: group.native?.id, color: group.native?.color, hostname: group.native ? undefined : title
-      }, group.tabs))
+      }, group.tabs)
+      if (group.native && !isSaved(group.native.id)) actions.prepend(saveGroupButton(group.native))
+      heading.append(actions)
     } else {
       const extra = element('div', '', 'group-actions')
       extra.append(copyButton(title, () => group.tabs.map(tab => tab.url)))
@@ -224,6 +227,39 @@ function section(title, rows, group) {
   }
   block.append(heading, list)
   return block
+}
+
+function isSaved(groupId) {
+  return Object.entries(snapshot.managed).some(([key, id]) => key.startsWith('project:') && id === groupId)
+}
+
+function saveGroupButton(native) {
+  const name = (native.title ?? '').trim().slice(0, 50)
+  const match = name && snapshot.projects.find(project => project.name.toLowerCase() === name.toLowerCase())
+  const control = button(match ? 'Link' : 'Save', () => {
+    // A group without a name needs one first.
+    if (!name) {
+      setView('saved')
+      showProjectForm(true)
+      savingGroupId = native.id
+      projectForm.elements.color.value = native.color
+      updateSelectedColor()
+      return
+    }
+    run(async () => {
+      const saved = await request('saveGroup', { groupId: native.id })
+      await refresh()
+      if (!saved.created) return report(`Linked to your “${saved.name}” group.`)
+      report(`Saved “${saved.name}” as a group.`, false, async () => {
+        await request('deleteProject', { projectId: saved.id })
+        await refresh()
+        report('Group removed. Its tabs are unchanged.')
+      })
+    })
+  }, 'save-group')
+  control.title = match ? `Link to your “${match.name}” group` : 'Save as group'
+  control.setAttribute('aria-label', `${control.title}: ${name || 'Untitled group'}`)
+  return control
 }
 
 function linkLabel(title, detail, onClick) {
@@ -598,6 +634,7 @@ function updateGroupChecklist() {
 }
 
 function showProjectForm(open, project) {
+  savingGroupId = undefined
   projectForm.hidden = !open
   byId('new-project').setAttribute('aria-expanded', String(open))
   if (!open) return
@@ -801,6 +838,17 @@ projectForm.addEventListener('submit', event => {
   run(async () => {
     const { name, color, groupId } = Object.fromEntries(new FormData(projectForm))
     const editing = editingProject
+    const saving = savingGroupId
+    if (saving !== undefined) {
+      const saved = await request('saveGroup', { groupId: saving, name, color })
+      projectForm.reset()
+      updateSelectedColor()
+      showProjectForm(false)
+      await refresh()
+      setView('open')
+      report(saved.created ? `Saved “${saved.name}” as a group.` : `Linked to your “${saved.name}” group.`)
+      return
+    }
     const failures = editing ? await request('editProject', {
       projectId: editing.id, name, color, groupId: groupId ? Number(groupId) : undefined
     }) : await request('createProject', { name, color })

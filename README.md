@@ -23,6 +23,8 @@ Click any group header in **Open tabs** to collapse it, or use the collapse butt
 
 **Housekeeping:** when the same page is open more than once, a layers icon appears next to the copy button in **Open tabs**. It opens a checklist of the extra copies, keeping the pinned or grouped one, and closes only the ones you confirm. **Export backup** in **History** downloads your groups and rules as a file, and **Import backup** adds them back, skipping groups and rules you already have.
 
+A Chrome group you made yourself shows a **Save** button in **Open tabs**. It adds that group to **Groups** with the same name and color, without moving any tabs. When a group of that name already exists, the button reads **Link**.
+
 An open tab is part of one Chrome group at a time. The link between a group and its Chrome tab group lasts for the current browser session and resets on extension reload. The extension supports HTTP and HTTPS pages in regular Chrome windows.
 
 Chrome exposes the native [tabs](https://developer.chrome.com/docs/extensions/reference/api/tabs), [tab groups](https://developer.chrome.com/docs/extensions/reference/api/tabGroups), and [side panel](https://developer.chrome.com/docs/extensions/reference/api/sidePanel) interfaces used here.

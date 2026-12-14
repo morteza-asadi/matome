@@ -255,6 +255,28 @@ const commands = {
     await saveState(state)
     return id
   },
+  // Turns a Chrome tab group that Matome does not know into a Matome group and links the two.
+  async saveGroup({ windowId, groupId, name, color }, state) {
+    await windowTabs(windowId)
+    const { storageKey, groups, destinations } = await managedGroups(windowId, state)
+    const group = groups.find(item => item.id === groupId)
+    if (!group) throw new Error('That open group is no longer in this window.')
+    if (Object.entries(destinations).some(([key, id]) => key.startsWith('project:') && id === groupId)) {
+      throw new Error('This group is already saved.')
+    }
+    const title = String(name ?? group.title ?? '').trim().slice(0, 50)
+    let project = state.projects.find(item => item.name.toLowerCase() === title.toLowerCase())
+    const created = !project
+    if (created) {
+      project = { id: crypto.randomUUID(), ...projectDetails(state, title, color ?? group.color) }
+      state.projects.push(project)
+      await saveState(state)
+    }
+    await chrome.storage.session.set({ [storageKey]: { ...destinations, [destinationFor(project).key]: groupId } })
+    // A name typed in the panel also goes to Chrome, so the two still match after a restart.
+    if (name !== undefined) await chrome.tabGroups.update(groupId, { title: project.name, color: project.color })
+    return { id: project.id, name: project.name, created }
+  },
   async editProject({ windowId, projectId, name, color, groupId }, state) {
     const project = projectById(state, projectId)
     const details = projectDetails(state, name, color, projectId)

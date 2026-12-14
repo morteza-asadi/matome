@@ -288,6 +288,7 @@ label { display: grid; gap: var(--s-1); font-weight: 600; }
 .group-toggle .count { margin-left: auto; font: 600 .8rem "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 .group-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .group-actions { display: flex; flex: none; gap: var(--s-0); }
+.group-actions .save-group { align-self: center; padding: 0 var(--s-3); margin-right: var(--s-1); font-weight: 600; background: color-mix(in srgb, currentColor 18%, transparent); color: inherit; }
 .icon-button { width: var(--control); min-height: var(--control); padding: 0; background: transparent; color: inherit; }
 .icon-button:hover, .icon-button:disabled:hover { background: color-mix(in srgb, currentColor 16%, transparent); }
 .chevron {
