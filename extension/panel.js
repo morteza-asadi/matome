@@ -299,7 +299,6 @@ function tabRow(tab, detail) {
   const row = element('li', '', 'page-row')
   row.dataset.flip = `t:${tab.id}`
   const title = tab.title || tab.url || 'Untitled tab'
-  // Tabs in other windows can be opened from here but not selected, and carry a window mark.
   const checkbox = element('input')
   checkbox.type = 'checkbox'
   checkbox.disabled = !webUrl(tab.url) || Boolean(tab.pendingUrl)
@@ -314,7 +313,8 @@ function tabRow(tab, detail) {
     await chrome.tabs.update(tab.id, { active: true })
     if (tab.foreign) await chrome.windows.update(tab.windowId, { focused: true })
   }))
-  row.append(tab.foreign ? windowMark() : checkbox, favicon(tab.favIconUrl), link)
+  row.append(checkbox, favicon(tab.favIconUrl), link)
+  if (tab.foreign) row.append(windowMark())
   if (tab.active && !tab.foreign) {
     row.classList.add('current')
     row.setAttribute('aria-current', 'true')
@@ -432,11 +432,18 @@ function renderTabs() {
   renderSelection()
 }
 
+// The tabs that can be listed and selected under the current window filter.
+function listedTabs() {
+  const others = scope === 'all' ? (snapshot.others ?? []).flatMap(window => window.tabs) : []
+  return [...snapshot.tabs, ...others]
+}
+
+const selectedTabs = () => listedTabs().filter(tab => selected.has(tab.id))
+
 // Pages that are open more than once. The pinned or grouped copy is kept, the others are extras.
 function duplicateSets() {
   const byUrl = new Map()
-  const others = scope === 'all' ? (snapshot.others ?? []).flatMap(window => window.tabs) : []
-  for (const tab of [...snapshot.tabs, ...others]) {
+  for (const tab of listedTabs()) {
     if (!webUrl(tab.url) || tab.pendingUrl) continue
     const key = tab.url.split('#')[0]
     byUrl.set(key, [...(byUrl.get(key) ?? []), tab])
@@ -468,7 +475,7 @@ function whereIs(tab) {
 
 // The group that your rules choose for the selected tabs, when they all agree.
 function suggestedGroup() {
-  const plan = new Map(planGrouping(snapshot.tabs, snapshot, 'rules').map(move => [move.tabId, move.destination.key]))
+  const plan = new Map(planGrouping(listedTabs(), snapshot, 'rules').map(move => [move.tabId, move.destination.key]))
   const keys = new Set([...selected].map(id => plan.get(id)).filter(Boolean))
   return keys.size === 1 ? [...keys][0].replace(/^project:/, '') : undefined
 }
@@ -493,20 +500,58 @@ function renderSelection() {
       leave(tray, 16).then(() => { if (!trayShown) tray.hidden = true })
     }
   }
+  const tabs = selectedTabs()
+  fillDestinations(tabs)
+  const elsewhere = tabs.filter(tab => tab.foreign).length
+  byId('selection-label').textContent = elsewhere
+    ? `${selected.size} selected · ${elsewhere} in other windows` : `${selected.size} selected`
+  byId('ungroup').disabled = !tabs.some(tab => tab.groupId !== -1)
+  updateMove()
+}
+
+// Groups first, then windows. Only windows that would actually receive a tab are offered.
+function fillDestinations(tabs) {
   const select = byId('move-group')
-  fillProjects(select)
+  const previous = select.value
   if (!selected.size) moveTouched = false
+  const groups = element('optgroup')
+  groups.label = 'Groups'
+  groups.append(...snapshot.projects.map(project => new Option(project.name, project.id)))
+  const windows = element('optgroup')
+  windows.label = 'Windows'
+  if (tabs.some(tab => tab.foreign)) windows.append(new Option('This window', 'window:this'))
+  for (const window of snapshot.others ?? []) {
+    if (tabs.some(tab => tab.windowId !== window.windowId || !tab.foreign)) {
+      windows.append(new Option(`Other window: ${window.title}`, `window:${window.windowId}`))
+    }
+  }
+  windows.append(new Option('New window', 'window:new'))
+  select.replaceChildren(...(snapshot.projects.length ? [groups] : [new Option('Choose where to move', '')]), windows)
+  const values = [...select.options].map(option => option.value)
+  // A window picked for one selection is not carried over to the next.
+  if (values.includes(previous) && (moveTouched || !previous.startsWith('window:'))) select.value = previous
   const suggested = suggestedGroup()
   if (suggested && !moveTouched) {
     select.value = suggested
     const option = [...select.options].find(item => item.value === suggested)
     if (option) option.textContent = `${option.textContent} · matches a rule`
   }
-  const hasProjects = snapshot.projects.length > 0
-  if (!hasProjects) select.append(new Option('Create a group first', ''))
-  byId('selection-label').textContent = `${selected.size} selected`
-  byId('ungroup').disabled = !snapshot.tabs.some(tab => selected.has(tab.id) && tab.groupId !== -1)
-  byId('move').disabled = !hasProjects || !snapshot.tabs.some(tab => selected.has(tab.id) && !tab.pinned)
+}
+
+// The other windows that would be left with no tabs, and so close.
+function emptiedWindows(ids) {
+  return (snapshot.others ?? []).filter(window => window.tabs.every(tab => ids.has(tab.id) && !tab.pinned))
+}
+
+const closingNote = windows => windows.map(window => `This also closes the window “${window.title}”.`).join(' ')
+
+function updateMove() {
+  const destination = byId('move-group').value
+  byId('move').disabled = !destination || !selectedTabs().some(tab => !tab.pinned)
+  const emptied = destination ? emptiedWindows(selected).filter(window => destination !== `window:${window.windowId}`) : []
+  const warning = byId('move-warning')
+  warning.hidden = !emptied.length
+  warning.textContent = emptied.length ? `Moving closes ${emptied.length === 1 ? `the window “${emptied[0].title}”` : `${emptied.length} windows`}.` : ''
 }
 
 function iconButton(label, icon, onClick) {
@@ -677,7 +722,8 @@ function openGroupAction(action, source, tabs) {
     checkbox.checked = !checkbox.disabled && (!hasSelection || selected.has(tab.id))
     const title = tab.title || tab.url || 'Untitled tab'
     const details = element('span', '', 'page-content')
-    details.append(element('span', title, 'page-name'), element('span', urlLabel(tab.url), 'page-detail'))
+    const where = tab.foreign ? `Other window: ${windowOf(tab)?.title} · ` : ''
+    details.append(element('span', title, 'page-name'), element('span', `${where}${urlLabel(tab.url)}`, 'page-detail'))
     choice.append(checkbox, details)
     return choice
   }))
@@ -703,12 +749,10 @@ function updateGroupChecklist() {
 // Another window closes with its last tab, so say which ones before the person confirms.
 function warnAboutWindows() {
   const ids = new Set(new FormData(groupForm).getAll('tabIds').map(Number))
-  const emptied = groupAction.source.sets
-    ? (snapshot.others ?? []).filter(window => window.tabs.every(tab => ids.has(tab.id)))
-    : []
+  const emptied = groupAction.source.sets || groupAction.source.across ? emptiedWindows(ids) : []
   const warning = byId('window-warning')
   warning.hidden = !emptied.length
-  warning.textContent = emptied.map(window => `This also closes the window “${window.title}”.`).join(' ')
+  warning.textContent = closingNote(emptied)
 }
 
 function showProjectForm(open, project) {
@@ -818,7 +862,7 @@ function renderSearch() {
     .filter(match => match.score).sort((left, right) => right.score - left.score)
     .map(({ tab }) => {
       const row = tabRow(tab, [nameFor(tab), urlLabel(tab.url)].filter(Boolean).join(' · '))
-      if (!tab.foreign) row.querySelector('input').remove()
+      row.querySelector('input').remove()
       return row
     })
   const results = byId('result-list')
@@ -849,7 +893,8 @@ async function refresh(tabsOnly = false) {
   const next = await request('snapshot')
   if (version !== refreshVersion) return
   snapshot = next
-  const open = new Set(snapshot.tabs.filter(tab => webUrl(tab.url) && !tab.pendingUrl).map(tab => tab.id))
+  if (!snapshot.others?.length) scope = 'current'
+  const open = new Set(listedTabs().filter(tab => webUrl(tab.url) && !tab.pendingUrl).map(tab => tab.id))
   for (const id of selected) if (!open.has(id)) selected.delete(id)
   if (!tabsOnly || (view !== 'rules' && view !== 'history') || search.value.trim()) renderView()
 }
@@ -893,17 +938,25 @@ byId('copy-all').addEventListener('click', () => run(() => {
 for (const item of document.querySelectorAll('[data-scope]')) {
   item.addEventListener('click', () => {
     scope = item.dataset.scope
-    if (snapshot) renderTabs()
+    if (!snapshot) return
+    // Tabs that are no longer listed can't stay selected.
+    const listed = new Set(listedTabs().map(tab => tab.id))
+    for (const id of selected) if (!listed.has(id)) selected.delete(id)
+    renderTabs()
   })
 }
 byId('copy-selected').addEventListener('click', () => run(() =>
-  copyLinks(snapshot.tabs.filter(tab => selected.has(tab.id)).map(tab => tab.url))))
+  copyLinks(selectedTabs().map(tab => tab.url))))
 byId('move').addEventListener('click', () => run(async () => {
-  const projectId = byId('move-group').value
-  const { count, undo } = await request('moveTabs', { ids: [...selected], projectId })
-  const projectName = snapshot.projects.find(project => project.id === projectId)?.name
+  const destination = byId('move-group').value
+  const { count, undo } = await request('moveTabs', { ids: [...selected], destination })
+  const projectName = destination === 'window:this' ? 'this window'
+    : destination === 'window:new' ? 'a new window'
+      : destination.startsWith('window:') ? 'the other window'
+        : snapshot.projects.find(project => project.id === destination)?.name
   selected.clear()
   await refresh()
+  if (!count) throw new Error('Those tabs are already there.')
   report(`Moved ${count} ${count === 1 ? 'tab' : 'tabs'} to ${projectName}.`, false, async () => {
     const restored = await request('undoMove', { undo })
     await refresh()
@@ -995,12 +1048,14 @@ groupForm.addEventListener('submit', event => {
     }
     const ids = new Set(new FormData(groupForm).getAll('tabIds').map(Number))
     const selection = tabs.filter(tab => ids.has(tab.id)).map(({ id, url, groupId }) => ({ id, url, groupId }))
-    if (source.sets) {
-      const { closed, undo } = await request('closeDuplicates', { selection })
+    if (source.sets || source.across) {
+      const { closed, undo } = await request(source.sets ? 'closeDuplicates' : 'closeSelected', { selection })
       groupDialog.close()
+      selected.clear()
       await refresh()
       const short = closed === selection.length ? String(closed) : `${closed} of ${selection.length}`
-      report(`Closed ${short} duplicate ${selection.length === 1 ? 'tab' : 'tabs'}.`, false, async () => {
+      const kind = source.sets ? 'duplicate ' : ''
+      report(`Closed ${short} ${kind}${selection.length === 1 ? 'tab' : 'tabs'}.`, false, async () => {
         const restored = await request('restoreClosed', { undo })
         await refresh()
         report(`Reopened ${restored} ${restored === 1 ? 'tab' : 'tabs'}.`)
@@ -1158,11 +1213,15 @@ byId('undo').addEventListener('click', () => {
   const action = undoAction
   if (action) run(action)
 })
-byId('move-group').addEventListener('change', () => { moveTouched = true })
+byId('move-group').addEventListener('change', () => {
+  moveTouched = true
+  updateMove()
+})
 byId('close-selected').addEventListener('click', () => {
-  const tabs = snapshot.tabs.filter(tab => selected.has(tab.id))
+  const tabs = selectedTabs()
   openGroupAction('close', {
     title: 'selection',
+    across: true,
     heading: 'Close selected tabs',
     details: `Close ${tabs.length === 1 ? 'this tab' : `these ${tabs.length} tabs`}. Pinned tabs are kept.`
   }, tabs)

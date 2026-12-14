@@ -344,7 +344,8 @@ img.favicon { background: none; }
 .tray-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--control); }
 .tray-head p { font-weight: 600; }
 .tray-head button { padding: 0 var(--s-3); }
-.tray-move { display: grid; grid-template-columns: 1fr auto; gap: var(--s-2); align-items: center; }
+.tray-warning { margin: 0; font-size: .86rem; overflow-wrap: anywhere; }
+.tray-move { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2); align-items: center; }
 .tray-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-2); }
 .tray-actions button { padding: 0 var(--s-2); }
 #ungroup::before, #copy-selected::before, #close-selected::before { content: ""; display: block; flex: none; width: 16px; height: 16px; background: currentColor; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }

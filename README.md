@@ -23,7 +23,7 @@ Click any group header in **Open tabs** to collapse it, or use the collapse butt
 
 **Housekeeping:** when the same page is open more than once, a layers icon appears next to the copy button in **Open tabs**. It opens a checklist of the extra copies, keeping the pinned or grouped one, and closes only the ones you confirm. **Export backup** in **History** downloads your groups and rules as a file, and **Import backup** adds them back, skipping groups and rules you already have.
 
-With more than one window open, **Open tabs** has a **This window / All windows** switch. Tabs from other windows carry a window icon and can be opened from the panel, but selecting, moving and closing still apply to this window only. The duplicates button follows the switch: with **All windows** it compares pages across every window, keeps this window's copy by default, warns when a window would close, and offers **Undo**. Search always covers every window.
+With more than one window open, **Open tabs** has a **This window / All windows** switch. Tabs from other windows carry a window icon and can be opened from the panel, and can be selected like any other tab. **Move** can send them into a group in this window, or to another or a new window, and warns when a window would close. The duplicates button follows the switch: with **All windows** it compares pages across every window, keeps this window's copy by default, warns when a window would close, and offers **Undo**. Search always covers every window.
 
 A Chrome group you made yourself shows a **Save** button in **Open tabs**. It adds that group to **Groups** with the same name and color, without moving any tabs. When a group of that name already exists, the button reads **Link**.
 

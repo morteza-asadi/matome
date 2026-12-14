@@ -219,14 +219,59 @@ function scheduleCapture() {
   captureTimer = setTimeout(() => enqueue(captureNow).catch(console.error), 2000)
 }
 
-async function undoRecords(windowId, tabs) {
-  const groups = new Map((await chrome.tabGroups.query({ windowId })).map(group => [group.id, group]))
+// Where tabs are now, so that a move or a close can be put back.
+async function undoRecords(tabs) {
+  const groups = new Map((await chrome.tabGroups.query({})).map(group => [group.id, group]))
   return tabs.map(tab => ({
     tabId: tab.id,
+    url: tab.url,
+    windowId: tab.windowId,
+    index: tab.index,
     groupId: tab.groupId,
-    title: groups.get(tab.groupId)?.title,
+    title: groups.get(tab.groupId)?.title ?? '',
     color: groups.get(tab.groupId)?.color
   }))
+}
+
+// Puts restored tabs back into their groups. A group disappears with its last tab, so it may be recreated.
+async function regroup(windowId, items) {
+  const groups = await chrome.tabGroups.query({ windowId })
+  for (const groupId of new Set(items.map(item => item.record.groupId))) {
+    const members = items.filter(item => item.record.groupId === groupId)
+    const tabIds = members.map(item => item.tabId)
+    if (groupId === -1) {
+      await chrome.tabs.ungroup(tabIds)
+      continue
+    }
+    const { color } = members[0].record
+    const title = String(members[0].record.title ?? '').slice(0, 50)
+    const existing = groups.find(group => group.id === groupId) ?? (title && groups.find(group => group.title === title))
+    if (existing) await chrome.tabs.group({ tabIds, groupId: existing.id })
+    else {
+      const id = await chrome.tabs.group({ tabIds, createProperties: { windowId } })
+      await chrome.tabGroups.update(id, { title, color: colors.includes(color) ? color : 'grey' })
+    }
+  }
+}
+
+// Closes these tabs and returns what is needed to reopen them.
+async function closeTabs(windowId, open, closing) {
+  const records = await undoRecords(closing)
+  // Keep this window open even when every one of its tabs is closing.
+  const here = open.filter(tab => tab.windowId === windowId)
+  if (here.every(tab => closing.some(item => item.id === tab.id))) await chrome.tabs.create({ windowId })
+  const undo = []
+  for (const [position, tab] of closing.entries()) {
+    if (await chrome.tabs.remove(tab.id).then(() => true, () => false)) undo.push(records[position])
+  }
+  return { closed: undo.length, available: closing.length, undo }
+}
+
+// The ticked tabs that still are what the person saw when ticking them.
+function stillExpected(open, selection) {
+  const expected = new Map(selection.map(tab => [tab.id, tab]))
+  return open.filter(tab => expected.get(tab.id)?.url === tab.url &&
+    expected.get(tab.id).groupId === tab.groupId && normalPage(tab) && !tab.pinned)
 }
 
 async function reopenGroup(windowId, data) {
@@ -384,20 +429,52 @@ const commands = {
     }
     await saveState(state)
   },
-  async moveTabs({ windowId, ids, projectId }, state) {
-    const project = projectById(state, projectId)
-    const tabs = (await windowTabs(windowId)).filter(tab => ids.includes(tab.id) && !tab.pinned && normalPage(tab))
-    if (tabs.length) await managedGroups(windowId, state)
-    const undo = await undoRecords(windowId, tabs)
-    await groupTabs(windowId, tabs.map(tab => tab.id), destinationFor(project))
-    return { count: tabs.length, undo }
+  // Destinations: a group (in this window), 'window:this', 'window:new' or 'window:<id>'.
+  async moveTabs({ windowId, ids, destination }, state) {
+    await windowTabs(windowId)
+    const open = await regularWindowTabs()
+    const place = String(destination).startsWith('window:') ? String(destination).slice(7) : undefined
+    const project = place === undefined ? projectById(state, destination) : undefined
+    let target = place === undefined || place === 'this' ? windowId : place === 'new' ? undefined : Number(place)
+    if (target !== undefined) await windowTabs(target)
+    const tabs = open.filter(tab => ids.includes(tab.id) && !tab.pinned && normalPage(tab))
+    const moving = tabs.filter(tab => tab.windowId !== target)
+    const affected = project ? tabs : moving
+    if (!affected.length) return { count: 0, undo: { records: [] } }
+    const records = await undoRecords(affected)
+    // Moving every tab away would close this window, and the panel with it.
+    let blank
+    const here = open.filter(tab => tab.windowId === windowId)
+    if (target !== windowId && here.every(tab => moving.some(item => item.id === tab.id))) {
+      blank = (await chrome.tabs.create({ windowId })).id
+    }
+    let rest = moving.map(tab => tab.id)
+    if (target === undefined) {
+      target = (await chrome.windows.create({ tabId: rest[0], focused: false })).id
+      rest = rest.slice(1)
+    }
+    if (rest.length) await chrome.tabs.move(rest, { windowId: target, index: -1 })
+    if (project) {
+      await managedGroups(windowId, state)
+      await groupTabs(windowId, tabs.map(tab => tab.id), destinationFor(project))
+    }
+    return { count: affected.length, undo: { records, blank } }
   },
   async ungroupTabs({ windowId, ids }) {
-    const tabs = (await windowTabs(windowId)).filter(tab => ids.includes(tab.id) && tab.groupId !== -1)
-    if (!tabs.length) return { count: 0, undo: [] }
-    const undo = await undoRecords(windowId, tabs)
+    await windowTabs(windowId)
+    const tabs = (await regularWindowTabs()).filter(tab => ids.includes(tab.id) && tab.groupId !== -1)
+    if (!tabs.length) return { count: 0, undo: { records: [] } }
+    const records = await undoRecords(tabs)
     await chrome.tabs.ungroup(tabs.map(tab => tab.id))
-    return { count: tabs.length, undo }
+    return { count: tabs.length, undo: { records } }
+  },
+  // Closes the selected tabs, whichever windows they are in.
+  async closeSelected({ windowId, selection }) {
+    await windowTabs(windowId)
+    const open = await regularWindowTabs()
+    const closing = stillExpected(open, selection)
+    if (!closing.length) throw new Error('The selected pages changed or closed. Reopen this checklist to try again.')
+    return closeTabs(windowId, open, closing)
   },
   // Reorder one Chrome tab group so it sits before or after another group.
   async moveGroup({ windowId, groupId, targetId, after }) {
@@ -412,29 +489,24 @@ const commands = {
     await chrome.tabGroups.move(groupId, { windowId, index })
     return { moved: true }
   },
-  async undoMove({ windowId, undo }) {
-    const groups = new Map((await chrome.tabGroups.query({ windowId })).map(group => [group.id, group]))
-    const recreate = new Map()
+  // Puts moved or ungrouped tabs back. A window that closed when its tabs left comes back as a new one.
+  async undoMove({ undo }) {
+    const records = Array.isArray(undo?.records) ? undo.records.slice(0, 500) : []
     let restored = 0
-    for (const { tabId, groupId, title, color } of Array.isArray(undo) ? undo.slice(0, 500) : []) {
-      const tab = await chrome.tabs.get(tabId).catch(() => null)
-      if (tab?.windowId !== windowId || tab.pinned) continue
-      if (groupId === -1) await chrome.tabs.ungroup(tabId)
-      else if (groups.has(groupId)) await chrome.tabs.group({ tabIds: [tabId], groupId })
-      else {
-        const entry = recreate.get(groupId) ?? { tabIds: [], title: String(title ?? '').slice(0, 50), color }
-        entry.tabIds.push(tabId)
-        recreate.set(groupId, entry)
-        continue
+    for (const oldId of new Set(records.map(record => record.windowId))) {
+      let target = (await chrome.windows.get(oldId).catch(() => null))?.id
+      const back = []
+      for (const record of records.filter(item => item.windowId === oldId).sort((left, right) => left.index - right.index)) {
+        const tab = await chrome.tabs.get(record.tabId).catch(() => null)
+        if (!tab || tab.pinned) continue
+        if (target === undefined) target = (await chrome.windows.create({ tabId: tab.id, focused: false })).id
+        else await chrome.tabs.move(tab.id, { windowId: target, index: record.index })
+        back.push({ record, tabId: tab.id })
       }
-      restored++
+      if (back.length) await regroup(target, back)
+      restored += back.length
     }
-    // A group disappears when its last tab leaves, so bring it back with its name and color.
-    for (const { tabIds, title, color } of recreate.values()) {
-      const groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } })
-      await chrome.tabGroups.update(groupId, { title, color: colors.includes(color) ? color : 'grey' })
-      restored += tabIds.length
-    }
+    if (undo?.blank) await chrome.tabs.remove(undo.blank).catch(() => {})
     return restored
   },
   async history() {
@@ -463,9 +535,7 @@ const commands = {
   async closeDuplicates({ windowId, selection }) {
     await windowTabs(windowId)
     const open = await regularWindowTabs()
-    const expected = new Map(selection.map(tab => [tab.id, tab]))
-    let closing = open.filter(tab => expected.get(tab.id)?.url === tab.url &&
-      expected.get(tab.id).groupId === tab.groupId && normalPage(tab) && !tab.pinned)
+    let closing = stillExpected(open, selection)
     const ids = new Set(closing.map(tab => tab.id))
     const staying = new Set(open.filter(tab => !ids.has(tab.id) && normalPage(tab)).map(tab => samePage(tab.url)))
     closing = closing.filter(tab => {
@@ -474,20 +544,9 @@ const commands = {
       return false
     })
     if (!closing.length) throw new Error('The selected pages changed or closed. Reopen this checklist to try again.')
-    const groups = new Map((await chrome.tabGroups.query({})).map(group => [group.id, group]))
-    // Keep this window open even when every one of its tabs is closing.
-    const here = open.filter(tab => tab.windowId === windowId)
-    if (here.every(tab => closing.some(item => item.id === tab.id))) await chrome.tabs.create({ windowId })
-    const undo = []
-    for (const tab of closing) {
-      if (!await chrome.tabs.remove(tab.id).then(() => true, () => false)) continue
-      const group = groups.get(tab.groupId)
-      undo.push({ url: tab.url, windowId: tab.windowId, index: tab.index, groupId: tab.groupId,
-        title: group?.title ?? '', color: group?.color })
-    }
-    return { closed: undo.length, available: closing.length, undo }
+    return closeTabs(windowId, open, closing)
   },
-  // Undo for closeDuplicates. A window that closed with its tabs comes back as a new window.
+  // Undo for closing tabs. A window that closed with its tabs comes back as a new window.
   async restoreClosed({ undo }) {
     const records = (Array.isArray(undo) ? undo : []).filter(record => webUrl(record.url))
     let restored = 0
@@ -508,18 +567,7 @@ const commands = {
         made.push({ record, tabId: tab.id })
         restored++
       }
-      const groups = await chrome.tabGroups.query({ windowId: targetId })
-      for (const groupId of new Set(wanted.map(record => record.groupId).filter(id => id !== -1))) {
-        const members = made.filter(item => item.record.groupId === groupId)
-        const tabIds = members.map(item => item.tabId)
-        const { title, color } = members[0].record
-        const existing = groups.find(group => group.id === groupId) ?? (title && groups.find(group => group.title === title))
-        if (existing) await chrome.tabs.group({ tabIds, groupId: existing.id })
-        else {
-          const id = await chrome.tabs.group({ tabIds, createProperties: { windowId: targetId } })
-          await chrome.tabGroups.update(id, { title, color: colors.includes(color) ? color : 'grey' })
-        }
-      }
+      await regroup(targetId, made.filter(item => item.record.groupId !== -1))
     }
     return restored
   },
