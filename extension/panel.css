@@ -131,7 +131,7 @@ main > section > * + * { margin-top: var(--s-2); }
 .surface > * + * { margin-top: var(--s-2); }
 .editor > * + * { margin-top: var(--s-3); }
 .editor > h3 { font-size: 1.1rem; }
-#tab-list, #project-list, #rule-list, #result-list, #history-list { display: grid; gap: var(--s-2); }
+#tab-list, #project-list, #rule-list, #result-list, #history-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s-2); }
 
 /* Controls: flat, one height, round ends */
 button, input, select, textarea { font: inherit; }
@@ -339,14 +339,14 @@ img.favicon { background: none; }
 .tag { border-radius: var(--r-pill); background: var(--fill); color: var(--ink); padding: 0 var(--s-2); font-size: .78rem; overflow-wrap: anywhere; }
 .tag-neutral { color: var(--muted); }
 
-.tray { position: sticky; bottom: var(--s-2); z-index: 1; display: grid; gap: var(--s-2); padding: var(--s-2) var(--s-3) var(--s-3); border: 0; border-radius: var(--s-4); background: var(--ink); color: #fff; box-shadow: 0 8px 24px #00000040; }
+.tray { position: sticky; bottom: var(--s-2); z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr); container-type: inline-size; gap: var(--s-2); padding: var(--s-2) var(--s-3) var(--s-3); border: 0; border-radius: var(--s-4); background: var(--ink); color: #fff; box-shadow: 0 8px 24px #00000040; }
 .tray > * + * { margin-top: 0; }
 .tray-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--control); }
 .tray-head p { font-weight: 600; }
 .tray-head button { padding: 0 var(--s-3); }
 .tray-warning { margin: 0; font-size: .86rem; overflow-wrap: anywhere; }
 .tray-move { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s-2); align-items: center; }
-.tray-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-2); }
+.tray-actions { display: grid; grid-template-columns: repeat(3, auto); gap: var(--s-2); }
 .tray-actions button { padding: 0 var(--s-2); }
 #ungroup::before, #copy-selected::before, #close-selected::before { content: ""; display: block; flex: none; width: 16px; height: 16px; background: currentColor; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
 #ungroup::before { --m: var(--i-ungroup); }
@@ -359,6 +359,10 @@ img.favicon { background: none; }
 .tray .primary:disabled:hover { background: #fff; }
 .tray select { border-color: #ffffff40; background: #2a2a2e; color: #fff; }
 .tray :focus-visible { outline-color: #fff; }
+/* Narrowest panel: the action icons go so the three buttons still fit */
+@container (max-width: 320px) {
+  .tray-actions button::before { display: none !important; }
+}
 
 /* rule destinations */
 .rule-destination { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-2); }
