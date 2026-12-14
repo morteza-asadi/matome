@@ -39,10 +39,9 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/) (`fe
 
 ## Releasing
 
-1. Bump `version` in `extension/manifest.json` and commit it (`chore: release 0.7.1`).
-2. Tag and push: `git tag v0.7.1 && git push --tags`.
-3. The Release workflow checks the tag against the manifest, runs the tests, uploads the package to the Chrome Web Store, publishes it, and creates a GitHub release.
-
-The workflow needs these repository secrets: `CHROME_EXTENSION_ID`, `CHROME_CLIENT_ID`, `CHROME_CLIENT_SECRET`, `CHROME_REFRESH_TOKEN`. The first version of the listing has to be created by hand in the Chrome Web Store dashboard.
+1. Bump `version` in `extension/manifest.json` and commit it (`chore: release 0.8.5`).
+2. Tag and push: `git push && git tag v0.8.5 && git push origin v0.8.5`.
+3. The Release workflow checks the tag against the manifest, runs the tests, and attaches `matome-v0.8.5.zip` to a GitHub release.
+4. Download the zip and upload it in the Chrome Web Store dashboard under **Package**, then **Submit for review**.
 
 Run the rule and search tests with `node --test tests/*.test.mjs`.
