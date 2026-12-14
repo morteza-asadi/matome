@@ -30,6 +30,10 @@
   </header>
   <main>
     <section id="tab-browser" aria-label="Open tabs">
+      <div class="segmented scope" id="scope" role="group" aria-label="Which windows to list" hidden>
+        <button type="button" data-scope="current" aria-pressed="true">This window</button>
+        <button type="button" data-scope="all" aria-pressed="false">All windows</button>
+      </div>
       <div class="toolbar">
         <div class="segmented" id="arrange" role="group" aria-label="How to list open tabs">
           <span>View</span>

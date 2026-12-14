@@ -44,6 +44,22 @@ async function windowTabs(windowId) {
   return chrome.tabs.query({ windowId })
 }
 
+// The other regular windows, so the panel can list and search them. Their tabs are only shown.
+async function otherWindows(windowId) {
+  const windows = (await chrome.windows.getAll({ windowTypes: ['normal'] }))
+    .filter(window => window.id !== windowId && !window.incognito)
+  return Promise.all(windows.map(async window => {
+    const tabs = await chrome.tabs.query({ windowId: window.id })
+    const active = tabs.find(tab => tab.active)
+    return {
+      windowId: window.id,
+      title: active?.title || active?.url || 'Untitled',
+      tabs: tabs.map(tab => ({ ...tab, windowId: window.id, foreign: true })),
+      groups: await chrome.tabGroups.query({ windowId: window.id })
+    }
+  }))
+}
+
 async function managedGroups(windowId, state) {
   const storageKey = `groups:${windowId}`
   const { [storageKey]: stored = {} } = await chrome.storage.session.get(storageKey)
@@ -244,7 +260,7 @@ const commands = {
     const tabs = await windowTabs(windowId)
     const { groups, destinations: managed } = await managedGroups(windowId, state)
     const { siteNames = {} } = await chrome.storage.local.get('siteNames')
-    return { ...state, tabs, groups, managed, siteNames }
+    return { ...state, tabs, groups, managed, siteNames, others: await otherWindows(windowId) }
   },
   indexSites({ windowId }) {
     return indexSiteNames(windowId)

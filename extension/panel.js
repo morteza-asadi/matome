@@ -13,6 +13,7 @@ const groupForm = byId('group-form')
 const selected = new Set()
 let savingGroupId
 const collapsedByGroup = new Map()
+let scope = 'current'
 let arrange = ['chrome', 'rules', 'site'].includes(localStorage.getItem('arrange')) ? localStorage.getItem('arrange') : 'chrome'
 const { id: windowId } = await chrome.windows.getCurrent()
 let snapshot
@@ -176,12 +177,12 @@ async function toggleGroup(group, list, toggle) {
     toggle.setAttribute('aria-expanded', 'false')
     await collapse(list)
   }
-  collapsedByGroup.set(group.id, !opening)
+  collapsedByGroup.set(group.key, !opening)
   skipMotion = true
   renderTabs()
   skipMotion = false
   if (!opening) return
-  const fresh = document.getElementById(`group-tabs-${group.id}`)
+  const fresh = document.getElementById(`group-tabs-${group.key}`)
   reveal(fresh)
   fresh?.parentElement?.querySelector('.chevron')?.animate(
     [{ transform: 'rotate(-45deg)' }, { transform: 'rotate(45deg) translateY(-2px)' }],
@@ -190,31 +191,33 @@ async function toggleGroup(group, list, toggle) {
 
 function section(title, rows, group) {
   const block = element('section', '', 'list-section')
-  if (group) block.dataset.flip = `g:${group.id}`
+  if (group) block.dataset.flip = `g:${group.key}`
   const heading = element('div', '', 'list-heading')
   const list = element('ul', '', 'rows')
   list.append(...rows)
   const count = element('span', String(group?.tabs.length ?? rows.length), 'count')
   if (group) {
     const collapsed = group.collapsed
-    list.id = `group-tabs-${group.id}`
+    list.id = `group-tabs-${group.key}`
     list.hidden = collapsed
     const toggle = button('', () => toggleGroup(group, list, toggle), 'group-toggle')
     toggle.append(element('span', '', 'chevron'), element('span', title, 'group-name'), count)
     const shade = group.native ?? group.virtual
     if (shade) heading.classList.add('colored-header', shade.color)
-    toggle.dataset.groupToggle = group.id
+    toggle.dataset.groupToggle = group.key
     toggle.setAttribute('aria-expanded', String(!collapsed))
     toggle.setAttribute('aria-controls', list.id)
     toggle.setAttribute('aria-label', `${title}, ${group.tabs.length} ${group.tabs.length === 1 ? 'tab' : 'tabs'}`)
     const label = element('h3')
     label.append(toggle)
     heading.append(label)
-    if (group.native && arrange === 'chrome') makeDraggable(block, heading, group)
-    if (group.native || String(group.id).startsWith('site:')) {
+    if (group.native && !group.foreign && arrange === 'chrome') makeDraggable(block, heading, group)
+    // Close and bookmark only work on this window's tabs.
+    const local = group.tabs.filter(tab => !tab.foreign)
+    if (!group.foreign && local.length && (group.native || String(group.id).startsWith('site:'))) {
       const actions = groupButtons({
         title, groupId: group.native?.id, color: group.native?.color, hostname: group.native ? undefined : title
-      }, group.tabs)
+      }, local)
       if (group.native && !isSaved(group.native.id)) actions.prepend(saveGroupButton(group.native))
       heading.append(actions)
     } else {
@@ -262,6 +265,14 @@ function saveGroupButton(native) {
   return control
 }
 
+function windowMark() {
+  const mark = element('span', '', 'window-mark')
+  mark.title = 'In another window'
+  mark.setAttribute('role', 'img')
+  mark.setAttribute('aria-label', mark.title)
+  return mark
+}
+
 function linkLabel(title, detail, onClick) {
   const link = button('', onClick, 'page-link')
   link.append(element('span', title, 'page-name'), element('span', detail, 'page-detail'))
@@ -288,6 +299,7 @@ function tabRow(tab, detail) {
   const row = element('li', '', 'page-row')
   row.dataset.flip = `t:${tab.id}`
   const title = tab.title || tab.url || 'Untitled tab'
+  // Tabs in other windows can be opened from here but not selected, and carry a window mark.
   const checkbox = element('input')
   checkbox.type = 'checkbox'
   checkbox.disabled = !webUrl(tab.url) || Boolean(tab.pendingUrl)
@@ -300,9 +312,10 @@ function tabRow(tab, detail) {
   })
   const link = linkLabel(title, detail || urlLabel(tab.url), () => run(async () => {
     await chrome.tabs.update(tab.id, { active: true })
+    if (tab.foreign) await chrome.windows.update(tab.windowId, { focused: true })
   }))
-  row.append(checkbox, favicon(tab.favIconUrl), link)
-  if (tab.active) {
+  row.append(tab.foreign ? windowMark() : checkbox, favicon(tab.favIconUrl), link)
+  if (tab.active && !tab.foreign) {
     row.classList.add('current')
     row.setAttribute('aria-current', 'true')
   }
@@ -311,28 +324,40 @@ function tabRow(tab, detail) {
   return row
 }
 
-function renderTabs() {
-  const list = byId('tab-list')
-  const focusGroup = document.activeElement?.dataset.groupToggle
-  const bySite = arrange === 'site'
+function renderScope(otherCount) {
+  const control = byId('scope')
+  control.hidden = !otherCount
+  for (const item of control.querySelectorAll('[data-scope]')) {
+    item.setAttribute('aria-pressed', String(item.dataset.scope === scope))
+    if (item.dataset.scope === 'all') item.textContent = `All windows (${otherCount + 1})`
+  }
+  const copy = scope === 'all' ? 'Copy links to the tabs in all windows' : 'Copy links to all open tabs'
+  byId('copy-all').title = copy
+  byId('copy-all').setAttribute('aria-label', copy)
+}
+
+// The collapsible sections for one window's tabs, or for all of them when sorting by site.
+function groupsIn(window, bySite) {
   const planned = arrange === 'rules'
-    ? new Map(planGrouping(snapshot.tabs, snapshot, 'rules').map(move => [move.tabId, move.destination]))
+    ? new Map(planGrouping(window.tabs, snapshot, 'rules').map(move => [move.tabId, move.destination]))
     : new Map()
-  const nativeGroups = new Map(snapshot.groups.map(group => [group.id, group]))
+  const nativeGroups = new Map((window.groups ?? snapshot.groups).map(group => [group.id, group]))
+  const foreign = Boolean(window.windowId)
   const tabsByGroup = new Map()
-  for (const tab of snapshot.tabs) {
+  for (const tab of window.tabs) {
     if (bySite) {
       const url = webUrl(tab.url || tab.pendingUrl)
       const hostname = url && siteHostname(url)
       const id = hostname ? `site:${hostname}` : 'other'
-      if (!tabsByGroup.has(id)) tabsByGroup.set(id, { id, title: hostname || 'Other tabs', tabs: [] })
+      if (!tabsByGroup.has(id)) tabsByGroup.set(id, { id, key: id, title: hostname || 'Other tabs', tabs: [] })
       tabsByGroup.get(id).tabs.push(tab)
     } else {
       const destination = tab.groupId === -1 ? planned.get(tab.id) : undefined
       const id = destination?.key ?? tab.groupId
       const native = nativeGroups.get(id)
       const title = destination?.name || native?.title || (id === -1 ? 'Ungrouped' : 'Untitled group')
-      if (!tabsByGroup.has(id)) tabsByGroup.set(id, { id, title, tabs: [], native, virtual: destination })
+      const key = foreign ? `w${window.windowId}:${id}` : id
+      if (!tabsByGroup.has(id)) tabsByGroup.set(id, { id, key, title, foreign, tabs: [], native, virtual: destination })
       tabsByGroup.get(id).tabs.push(tab)
     }
   }
@@ -342,22 +367,52 @@ function renderTabs() {
   if (bySite) {
     groups.sort((left, right) => left.id === 'other' ? 1 : right.id === 'other' ? -1 : left.title.localeCompare(right.title))
   }
-  for (const id of collapsedByGroup.keys()) {
-    if (!tabsByGroup.has(id)) collapsedByGroup.delete(id)
+  return groups
+}
+
+function windowLabel(text, count) {
+  const row = element('div', '', 'window-label')
+  const name = element('h3', text)
+  name.title = text
+  row.append(name, element('span', `${count} ${count === 1 ? 'tab' : 'tabs'}`))
+  return row
+}
+
+function renderTabs() {
+  const list = byId('tab-list')
+  const focusGroup = document.activeElement?.dataset.groupToggle
+  const bySite = arrange === 'site'
+  const others = snapshot.others ?? []
+  if (!others.length) scope = 'current'
+  renderScope(others.length)
+  const all = scope === 'all'
+  // Sites are merged across windows. Chrome groups belong to one window, so those stay apart.
+  const windows = !all ? [{ tabs: snapshot.tabs }]
+    : bySite ? [{ tabs: [...snapshot.tabs, ...others.flatMap(window => window.tabs)] }]
+      : [{ label: 'This window', tabs: snapshot.tabs },
+        ...others.map(window => ({ ...window, label: `Other window: ${window.title}` }))]
+  for (const window of windows) window.sections = groupsIn(window, bySite)
+  const groups = windows.flatMap(window => window.sections)
+  const keys = new Set(groups.map(group => group.key))
+  for (const key of collapsedByGroup.keys()) {
+    if (!keys.has(key)) collapsedByGroup.delete(key)
   }
-  for (const group of groups) group.collapsed = collapsedByGroup.get(group.id) ?? group.native?.collapsed ?? false
+  for (const group of groups) group.collapsed = collapsedByGroup.get(group.key) ?? group.native?.collapsed ?? false
   const allCollapsed = groups.every(group => group.collapsed)
   const toggleAll = byId('toggle-groups')
   toggleAll.hidden = groups.length < 2
   toggleAll.textContent = toggleAll.title = allCollapsed ? 'Expand all' : 'Collapse all'
   toggleAll.onclick = () => {
-    for (const group of groups) collapsedByGroup.set(group.id, !allCollapsed)
+    for (const group of groups) collapsedByGroup.set(group.key, !allCollapsed)
     renderTabs()
   }
   duplicateIds = new Set(duplicateTabs().map(tab => tab.id))
   const before = skipMotion ? undefined : measure(list)
-  list.replaceChildren(...groups.map(group =>
-    section(group.title, group.collapsed ? [] : group.tabs.map(tab => tabRow(tab)), group)))
+  list.replaceChildren(...windows.flatMap(window => [
+    ...(window.label ? [windowLabel(window.label, window.tabs.length)] : []),
+    ...window.sections.map(group =>
+      section(group.title, group.collapsed ? [] : group.tabs.map(tab => tabRow(tab)), group))
+  ]))
   if (before) flip(list, before)
   if (!groups.length) list.append(element('p', 'This window has no open tabs.', 'empty'))
   if (focusGroup) list.querySelector(`[data-group-toggle="${CSS.escape(focusGroup)}"]`)?.focus({ preventScroll: true })
@@ -736,17 +791,22 @@ function renderSearch() {
   const score = pageSearch(search.value)
   const siteNames = new Map(Object.entries(snapshot.siteNames))
   const nameFor = page => siteNames.get(webUrl(page.url)?.host)
-  const open = snapshot.tabs.map(tab => ({ tab, score: score({ ...tab, siteName: nameFor(tab) }) }))
+  const matching = tabs => tabs.map(tab => ({ tab, score: score({ ...tab, siteName: nameFor(tab) }) }))
     .filter(match => match.score).sort((left, right) => right.score - left.score)
     .map(({ tab }) => {
       const row = tabRow(tab, [nameFor(tab), urlLabel(tab.url)].filter(Boolean).join(' · '))
-      row.querySelector('input').remove()
+      if (!tab.foreign) row.querySelector('input').remove()
       return row
     })
   const results = byId('result-list')
   results.replaceChildren()
+  const open = matching(snapshot.tabs)
   if (open.length) results.append(section('Open tabs', open))
-  if (!open.length) results.append(element('p', 'No open tabs match your search.', 'empty'))
+  for (const window of snapshot.others ?? []) {
+    const rows = matching(window.tabs)
+    if (rows.length) results.append(section(`Other window: ${window.title}`, rows))
+  }
+  if (!results.children.length) results.append(element('p', 'No open tabs match your search.', 'empty'))
   byId('site-search-tools').hidden = !unindexedSites().length
 }
 
@@ -803,7 +863,16 @@ byId('ungroup').addEventListener('click', () => run(async () => {
     report(`Put ${restored} ${restored === 1 ? 'tab' : 'tabs'} back.`)
   })
 }))
-byId('copy-all').addEventListener('click', () => run(() => copyLinks(snapshot.tabs.map(tab => tab.url))))
+byId('copy-all').addEventListener('click', () => run(() => {
+  const others = scope === 'all' ? (snapshot.others ?? []).flatMap(window => window.tabs) : []
+  return copyLinks([...snapshot.tabs, ...others].map(tab => tab.url))
+}))
+for (const item of document.querySelectorAll('[data-scope]')) {
+  item.addEventListener('click', () => {
+    scope = item.dataset.scope
+    if (snapshot) renderTabs()
+  })
+}
 byId('copy-selected').addEventListener('click', () => run(() =>
   copyLinks(snapshot.tabs.filter(tab => selected.has(tab.id)).map(tab => tab.url))))
 byId('move').addEventListener('click', () => run(async () => {
@@ -1104,14 +1173,12 @@ function scheduleRefresh(tabsOnly) {
   refreshTimer = setTimeout(() => refresh(tabsOnly).catch(error => report(error.message, true)), 150)
 }
 
-chrome.tabs.onCreated.addListener(tab => { if (tab.windowId === windowId) scheduleRefresh(true) })
-chrome.tabs.onUpdated.addListener((id, change, tab) => { if (tab.windowId === windowId) scheduleRefresh(true) })
-chrome.tabs.onRemoved.addListener((id, info) => { if (info.windowId === windowId) scheduleRefresh(true) })
-chrome.tabs.onActivated.addListener(info => { if (info.windowId === windowId) scheduleRefresh(true) })
-chrome.tabs.onMoved.addListener((id, info) => { if (info.windowId === windowId) scheduleRefresh(true) })
-chrome.tabs.onAttached.addListener((id, info) => { if (info.newWindowId === windowId) scheduleRefresh(true) })
-chrome.tabs.onDetached.addListener((id, info) => { if (info.oldWindowId === windowId) scheduleRefresh(true) })
-chrome.tabGroups.onUpdated.addListener(group => { if (group.windowId === windowId) scheduleRefresh(true) })
+// Changes in any window matter: other windows are listed and searched too.
+const changed = () => scheduleRefresh(true)
+for (const event of [chrome.tabs.onCreated, chrome.tabs.onUpdated, chrome.tabs.onRemoved, chrome.tabs.onActivated,
+  chrome.tabs.onMoved, chrome.tabs.onAttached, chrome.tabs.onDetached, chrome.tabGroups.onUpdated]) {
+  event.addListener(changed)
+}
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return
   if (changes.organizer) scheduleRefresh(false)
