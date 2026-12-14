@@ -378,6 +378,7 @@ img.favicon { background: none; }
 .dup-set .page-option:not(.closing) .page-name { color: var(--muted); }
 .dup-set .page-option:has(input:disabled) { color: inherit; }
 .dup-set .page-option .tag { margin-left: auto; flex: none; }
+.window-warning { margin: var(--s-2) 0 0; font-weight: 600; font-size: .86rem; overflow-wrap: anywhere; }
 .tag-keep { background: var(--ink); color: #fff; }
 .page-option { display: flex; align-items: center; min-width: 0; gap: var(--s-2); padding: var(--s-2) var(--s-3); border-radius: var(--r-field); background: var(--canvas); overflow-wrap: anywhere; }
 .page-option:has(input:not(:disabled)) { cursor: pointer; }

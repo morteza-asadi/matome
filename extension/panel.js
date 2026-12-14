@@ -424,9 +424,10 @@ function renderTabs() {
   const extras = duplicateTabs()
   const cleanup = byId('close-duplicates')
   cleanup.disabled = !extras.length
+  const where = !others.length ? '' : all ? ' in all windows' : ' in this window'
   cleanup.title = extras.length
-    ? `Close ${extras.length} duplicate ${extras.length === 1 ? 'tab' : 'tabs'}`
-    : 'No duplicate tabs'
+    ? `Close ${extras.length} duplicate ${extras.length === 1 ? 'tab' : 'tabs'}${where}`
+    : `No duplicate tabs${where}`
   cleanup.setAttribute('aria-label', cleanup.title)
   renderSelection()
 }
@@ -434,7 +435,8 @@ function renderTabs() {
 // Pages that are open more than once. The pinned or grouped copy is kept, the others are extras.
 function duplicateSets() {
   const byUrl = new Map()
-  for (const tab of snapshot.tabs) {
+  const others = scope === 'all' ? (snapshot.others ?? []).flatMap(window => window.tabs) : []
+  for (const tab of [...snapshot.tabs, ...others]) {
     if (!webUrl(tab.url) || tab.pendingUrl) continue
     const key = tab.url.split('#')[0]
     byUrl.set(key, [...(byUrl.get(key) ?? []), tab])
@@ -442,7 +444,9 @@ function duplicateSets() {
   const sets = []
   for (const copies of byUrl.values()) {
     if (copies.length < 2) continue
-    const keep = copies.find(tab => tab.pinned) ?? copies.find(tab => tab.groupId !== -1) ?? copies[0]
+    // This window's copy stays by default, preferring a pinned one, then a grouped one.
+    const rank = tab => (tab.foreign ? 3 : 0) + (tab.pinned ? 0 : tab.groupId !== -1 ? 1 : 2)
+    const keep = [...copies].sort((left, right) => rank(left) - rank(right))[0]
     const extras = copies.filter(tab => tab !== keep && !tab.pinned)
     if (extras.length) sets.push({ keep, extras })
   }
@@ -451,11 +455,14 @@ function duplicateSets() {
 
 const duplicateTabs = () => duplicateSets().flatMap(set => set.extras)
 
+const windowOf = tab => (snapshot.others ?? []).find(window => window.windowId === tab.windowId)
+const groupsOf = tab => tab.foreign ? windowOf(tab)?.groups ?? [] : snapshot.groups
+
 // Where a tab lives, so two copies of one page can be told apart.
 function whereIs(tab) {
   const place = tab.pinned ? 'Pinned'
     : tab.groupId === -1 ? 'Ungrouped'
-    : snapshot.groups.find(group => group.id === tab.groupId)?.title || 'a group'
+    : groupsOf(tab).find(group => group.id === tab.groupId)?.title || 'a group'
   return Number.isInteger(tab.index) ? `${place}, tab ${tab.index + 1}` : place
 }
 
@@ -606,7 +613,8 @@ function eligibleForGroupAction(tab, action) {
 
 // One duplicated page: tick the copies to close. At least one copy always stays.
 function duplicateChoice({ keep, extras }, index) {
-  const copies = [keep, ...extras].sort((left, right) => (left.index ?? 0) - (right.index ?? 0))
+  const copies = [keep, ...extras].sort((left, right) =>
+    Number(Boolean(left.foreign)) - Number(Boolean(right.foreign)) || (left.index ?? 0) - (right.index ?? 0))
   const block = element('div', '', 'dup-set')
   const head = element('div', '', 'page-content')
   head.append(element('span', keep.title || keep.url, 'page-name'), element('span', urlLabel(keep.url), 'page-detail'))
@@ -620,6 +628,9 @@ function duplicateChoice({ keep, extras }, index) {
     box.checked = tab.id !== keep.id && !tab.pinned
     const where = element('span', '', 'page-content')
     where.append(element('span', whereIs(tab), 'page-name'))
+    if (scope === 'all') {
+      where.append(element('span', tab.foreign ? `Other window: ${windowOf(tab)?.title}` : 'This window', 'page-detail'))
+    }
     row.append(box, where, element('span', '', 'tag tag-neutral'))
     block.append(row)
     return { tab, row, box }
@@ -686,6 +697,18 @@ function updateGroupChecklist() {
   const confirm = byId('confirm-group-action')
   confirm.disabled = count === 0
   confirm.textContent = groupActionLabels[groupAction.action]
+  warnAboutWindows()
+}
+
+// Another window closes with its last tab, so say which ones before the person confirms.
+function warnAboutWindows() {
+  const ids = new Set(new FormData(groupForm).getAll('tabIds').map(Number))
+  const emptied = groupAction.source.sets
+    ? (snapshot.others ?? []).filter(window => window.tabs.every(tab => ids.has(tab.id)))
+    : []
+  const warning = byId('window-warning')
+  warning.hidden = !emptied.length
+  warning.textContent = emptied.map(window => `This also closes the window “${window.title}”.`).join(' ')
 }
 
 function showProjectForm(open, project) {
@@ -972,6 +995,18 @@ groupForm.addEventListener('submit', event => {
     }
     const ids = new Set(new FormData(groupForm).getAll('tabIds').map(Number))
     const selection = tabs.filter(tab => ids.has(tab.id)).map(({ id, url, groupId }) => ({ id, url, groupId }))
+    if (source.sets) {
+      const { closed, undo } = await request('closeDuplicates', { selection })
+      groupDialog.close()
+      await refresh()
+      const short = closed === selection.length ? String(closed) : `${closed} of ${selection.length}`
+      report(`Closed ${short} duplicate ${selection.length === 1 ? 'tab' : 'tabs'}.`, false, async () => {
+        const restored = await request('restoreClosed', { undo })
+        await refresh()
+        report(`Reopened ${restored} ${restored === 1 ? 'tab' : 'tabs'}.`)
+      })
+      return
+    }
     const result = await request('groupAction', { action, source, selection })
     groupDialog.close()
     await refresh()
@@ -1138,7 +1173,7 @@ byId('close-duplicates').addEventListener('click', () => run(async () => {
   openGroupAction('close', {
     title: 'duplicates',
     heading: 'Close duplicate tabs',
-    details: 'These pages are open more than once. Tick the copies to close. At least one copy of each page stays open.',
+    details: `These pages are open more than once${scope === 'all' ? ' across your windows' : ''}. Tick the copies to close. At least one copy of each page stays open.`,
     sets
   }, sets.flatMap(set => [set.keep, ...set.extras]))
 }))

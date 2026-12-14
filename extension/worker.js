@@ -119,6 +119,13 @@ async function closeGroupTabs(windowId, tabs, openCount) {
   return closed
 }
 
+async function regularWindowTabs() {
+  const windows = (await chrome.windows.getAll({ windowTypes: ['normal'] })).filter(window => !window.incognito)
+  return (await Promise.all(windows.map(window => chrome.tabs.query({ windowId: window.id })))).flat()
+}
+
+const samePage = url => url.split('#')[0]
+
 async function bookmarkGroup(title, tabs) {
   if (!await chrome.permissions.contains({ permissions: ['bookmarks'] })) {
     throw new Error('Allow bookmark access to add pages to Chrome bookmarks.')
@@ -451,6 +458,70 @@ const commands = {
     const result = mergeBackup(state, data, () => crypto.randomUUID())
     await saveState(state)
     return result
+  },
+  // Closes ticked duplicate copies in any window, but never the last open copy of a page.
+  async closeDuplicates({ windowId, selection }) {
+    await windowTabs(windowId)
+    const open = await regularWindowTabs()
+    const expected = new Map(selection.map(tab => [tab.id, tab]))
+    let closing = open.filter(tab => expected.get(tab.id)?.url === tab.url &&
+      expected.get(tab.id).groupId === tab.groupId && normalPage(tab) && !tab.pinned)
+    const ids = new Set(closing.map(tab => tab.id))
+    const staying = new Set(open.filter(tab => !ids.has(tab.id) && normalPage(tab)).map(tab => samePage(tab.url)))
+    closing = closing.filter(tab => {
+      if (staying.has(samePage(tab.url))) return true
+      staying.add(samePage(tab.url))
+      return false
+    })
+    if (!closing.length) throw new Error('The selected pages changed or closed. Reopen this checklist to try again.')
+    const groups = new Map((await chrome.tabGroups.query({})).map(group => [group.id, group]))
+    // Keep this window open even when every one of its tabs is closing.
+    const here = open.filter(tab => tab.windowId === windowId)
+    if (here.every(tab => closing.some(item => item.id === tab.id))) await chrome.tabs.create({ windowId })
+    const undo = []
+    for (const tab of closing) {
+      if (!await chrome.tabs.remove(tab.id).then(() => true, () => false)) continue
+      const group = groups.get(tab.groupId)
+      undo.push({ url: tab.url, windowId: tab.windowId, index: tab.index, groupId: tab.groupId,
+        title: group?.title ?? '', color: group?.color })
+    }
+    return { closed: undo.length, available: closing.length, undo }
+  },
+  // Undo for closeDuplicates. A window that closed with its tabs comes back as a new window.
+  async restoreClosed({ undo }) {
+    const records = (Array.isArray(undo) ? undo : []).filter(record => webUrl(record.url))
+    let restored = 0
+    for (const oldId of new Set(records.map(record => record.windowId))) {
+      const wanted = records.filter(record => record.windowId === oldId).sort((left, right) => left.index - right.index)
+      const window = await chrome.windows.get(oldId).catch(() => null)
+      const made = []
+      let targetId = window?.id
+      for (const record of wanted) {
+        let tab
+        if (targetId === undefined) {
+          const created = await chrome.windows.create({ url: record.url, focused: false })
+          targetId = created.id
+          tab = created.tabs[0]
+        } else {
+          tab = await chrome.tabs.create({ windowId: targetId, url: record.url, index: record.index, active: false })
+        }
+        made.push({ record, tabId: tab.id })
+        restored++
+      }
+      const groups = await chrome.tabGroups.query({ windowId: targetId })
+      for (const groupId of new Set(wanted.map(record => record.groupId).filter(id => id !== -1))) {
+        const members = made.filter(item => item.record.groupId === groupId)
+        const tabIds = members.map(item => item.tabId)
+        const { title, color } = members[0].record
+        const existing = groups.find(group => group.id === groupId) ?? (title && groups.find(group => group.title === title))
+        if (existing) await chrome.tabs.group({ tabIds, groupId: existing.id })
+        else {
+          const id = await chrome.tabs.group({ tabIds, createProperties: { windowId: targetId } })
+          await chrome.tabGroups.update(id, { title, color: colors.includes(color) ? color : 'grey' })
+        }
+      }
+    }
+    return restored
   },
   async groupAction({ windowId, action, source, selection }) {
     if (!['bookmark', 'close'].includes(action)) throw new Error('Choose a group action.')
