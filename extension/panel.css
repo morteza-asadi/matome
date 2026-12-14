@@ -336,7 +336,7 @@ img.favicon { background: none; }
 .tray > * + * { margin-top: 0; }
 .tray-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--control); }
 .tray-head p { font-weight: 600; }
-.tray-head .icon-button { margin-right: calc(-1 * var(--s-1)); }
+.tray-head button { padding: 0 var(--s-3); }
 .tray-move { display: grid; grid-template-columns: 1fr auto; gap: var(--s-2); align-items: center; }
 .tray-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s-2); }
 .tray-actions button { padding: 0 var(--s-2); }
@@ -344,10 +344,8 @@ img.favicon { background: none; }
 #ungroup::before { --m: var(--i-ungroup); }
 #copy-selected::before { --m: var(--i-copy); }
 #close-selected::before { --m: var(--i-close); }
-#clear-selection .action-icon { --m: var(--i-close); }
 .tray button { background: #ffffff1f; color: #fff; }
 .tray button:hover { background: #ffffff33; }
-.tray .icon-button { background: transparent; }
 .tray .primary { background: #fff; color: var(--ink); }
 .tray .primary:hover { background: #e6e6ea; }
 .tray .primary:disabled:hover { background: #fff; }

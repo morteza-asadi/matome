@@ -11,14 +11,21 @@ function play(node, keyframes, duration = FAST) {
   return node.animate(keyframes, { duration, easing: EASE, fill: 'backwards' }).finished.catch(() => {})
 }
 
+// A finished leave() keeps holding its node invisible, so drop it before animating again.
+function reset(node) {
+  for (const animation of node.getAnimations?.() ?? []) animation.cancel()
+}
+
 // Fades a node in while it slides a few pixels.
 export function enter(node, y = 6, duration = FAST) {
+  reset(node)
   return play(node, [{ opacity: 0, transform: `translateY(${y}px)` }, { opacity: 1, transform: 'none' }], duration)
 }
 
 // Fades a node out while it slides away. The caller hides it afterwards.
 export function leave(node, y = 6, duration = FAST) {
   if (!canAnimate()) return Promise.resolve()
+  reset(node)
   return node.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: `translateY(${y}px)` }],
     { duration, easing: EASE, fill: 'forwards' }).finished.catch(() => {})
 }
