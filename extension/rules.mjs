@@ -17,7 +17,13 @@ export function normalizePattern(type, value) {
   if (!pattern) throw new Error('Enter a match pattern.')
 
   if (type === 'domain') {
-    const host = pattern.replace(/^\./, '').replace(/\.$/, '').toLowerCase()
+    // A pasted address such as https://example.com/ is read as its domain.
+    const address = /^[a-z][a-z0-9+.-]*:\/\//i.test(pattern) ? webUrl(pattern)
+      : /[/?#]/.test(pattern) ? webUrl(`https://${pattern}`) : null
+    if (address && (address.pathname !== '/' || address.search || address.hash)) {
+      throw new Error('A domain rule matches a whole site. Enter just the domain, or choose "URL starts with" to match part of a site.')
+    }
+    const host = (address ? address.hostname : pattern).replace(/^\./, '').replace(/\.$/, '').toLowerCase()
     const url = webUrl(`https://${host}`)
     const labels = url?.hostname.split('.')
     if (/[^\p{L}\p{M}\p{N}.-]/u.test(host) || !labels ||

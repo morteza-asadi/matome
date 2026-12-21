@@ -64,8 +64,11 @@ function report(message, error = false, undo) {
   status.classList.toggle('error', error)
   undoAction = !error ? undo : undefined
   byId('undo').hidden = !undoAction
+  // Above the selection bar when it is showing, so neither covers the other.
+  const tray = byId('selection-tray')
+  byId('toast').style.setProperty('--toast-lift', tray.hidden ? '' : `${tray.offsetHeight + 16}px`)
   byId('toast').classList.add('show')
-  if (!error) statusTimer = setTimeout(hideToast, undo ? 9000 : 4500)
+  statusTimer = setTimeout(hideToast, error ? 10000 : undo ? 9000 : 4500)
 }
 
 async function run(work) {
@@ -814,6 +817,23 @@ function openRule(rule) {
   showRuleForm(true)
 }
 
+// Groups this window's loose tabs that the rule matches, even when the rule is off.
+function runRule(rule) {
+  return run(async () => {
+    const plan = planGrouping(snapshot.tabs, { projects: snapshot.projects, rules: [{ ...rule, enabled: true }] }, 'rules')
+    const project = snapshot.projects.find(item => item.id === rule.projectId)
+    if (!plan.length) return report(`No loose tabs in this window match “${rule.name}”.`)
+    const { count, undo } = await request('moveTabs', { ids: plan.map(move => move.tabId), destination: rule.projectId })
+    await refresh()
+    if (!count) return report(`No loose tabs in this window match “${rule.name}”.`)
+    report(`Moved ${count} ${count === 1 ? 'tab' : 'tabs'} to ${project.name}.`, false, async () => {
+      const restored = await request('undoMove', { undo })
+      await refresh()
+      report(`Moved ${restored} ${restored === 1 ? 'tab' : 'tabs'} back.`)
+    })
+  })
+}
+
 function renderRules() {
   fillProjects(ruleForm.elements.projectId)
   const list = byId('rule-list')
@@ -832,8 +852,11 @@ function renderRules() {
     })
     const up = iconButton(`Move ${rule.name} up`, 'up', () => update('up'))
     up.disabled = index === 0
+    const play = iconButton(`Run ${rule.name}: group the matching tabs now`, 'play', () => runRule(rule))
+    play.disabled = !project
     const actions = element('div', '', 'group-actions')
     actions.append(
+      play,
       iconButton(`Edit ${rule.name}`, 'edit', () => openRule(rule)),
       iconButton(`${rule.enabled ? 'Disable' : 'Enable'} ${rule.name}`, 'power', () => update('toggle')),
       up,
@@ -1209,6 +1232,10 @@ async function renderHistory() {
   if (sessions.length) list.append(sectionLabel('Last sessions', !closed.length), ...sessions.map(sessionCard))
 }
 
+byId('dismiss-toast').addEventListener('click', () => {
+  clearTimeout(statusTimer)
+  hideToast()
+})
 byId('undo').addEventListener('click', () => {
   const action = undoAction
   if (action) run(action)

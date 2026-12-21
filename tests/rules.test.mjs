@@ -59,7 +59,12 @@ test('grouping leaves pinned, manually grouped, navigating, private, and interna
 test('patterns normalize URLs and international domains and reject invalid inputs', () => {
   assert.equal(normalizePattern('prefix', 'https://EXAMPLE.com'), 'https://example.com/')
   assert.equal(normalizePattern('domain', 'ex\u00e4mple.com'), 'xn--exmple-cua.com')
-  assert.throws(() => normalizePattern('domain', 'https://example.com'))
+  assert.equal(normalizePattern('domain', 'https://Example.com'), 'example.com')
+  assert.equal(normalizePattern('domain', 'http://www.example.com/'), 'www.example.com')
+  assert.equal(normalizePattern('domain', 'https://example.com:8080'), 'example.com')
+  assert.throws(() => normalizePattern('domain', 'https://example.com/docs'), /whole site/)
+  assert.throws(() => normalizePattern('domain', 'example.com/docs'), /whole site/)
+  assert.throws(() => normalizePattern('domain', 'ftp://example.com'))
   assert.throws(() => normalizePattern('domain', 'double..dot'))
   assert.throws(() => normalizePattern('prefix', 'javascript:alert(1)'))
 })
@@ -67,7 +72,8 @@ test('patterns normalize URLs and international domains and reject invalid input
 test('one rule matches any of its domains and retains priority over single-value rules', () => {
   const patterns = normalizePatterns('domain', ' github.com \r\n\r\ngitlab.com\nGITHUB.COM')
   assert.deepEqual(patterns, ['github.com', 'gitlab.com'])
-  assert.throws(() => normalizePatterns('domain', 'github.com\nhttps://gitlab.com'))
+  assert.deepEqual(normalizePatterns('domain', 'github.com\nhttps://gitlab.com/'), ['github.com', 'gitlab.com'])
+  assert.throws(() => normalizePatterns('domain', 'github.com\nhttps://gitlab.com/group'))
 
   const state = {
     projects,

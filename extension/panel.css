@@ -27,6 +27,7 @@
   --i-globe: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18'/%3E%3C/svg%3E");
   --i-edit: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4'/%3E%3C/svg%3E");
   --i-copy: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='9' width='11' height='11' rx='2'/%3E%3Cpath d='M5 15V6a1 1 0 0 1 1-1h9'/%3E%3C/svg%3E");
+  --i-play: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 5l11 7-11 7z'/%3E%3C/svg%3E");
   --i-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 19V5M6 11l6-6 6 6'/%3E%3C/svg%3E");
   --i-trash: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 7h16M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3'/%3E%3C/svg%3E");
   --i-power: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v8M7 6.5a8 8 0 1 0 10 0'/%3E%3C/svg%3E");
@@ -182,6 +183,7 @@ button:disabled:hover { background: var(--fill); }
 .icon-reopen .action-icon { --m: var(--i-reopen); }
 .icon-layers .action-icon { --m: var(--i-layers); }
 .icon-up .action-icon { --m: var(--i-up); }
+.icon-play .action-icon { --m: var(--i-play); }
 .icon-trash .action-icon { --m: var(--i-trash); }
 .icon-power .action-icon { --m: var(--i-power); }
 
@@ -231,11 +233,13 @@ label { display: grid; gap: var(--s-1); font-weight: 600; }
 .muted, .empty, .page-detail { color: var(--muted); }
 .muted, .page-detail { font-size: .86rem; overflow-wrap: anywhere; }
 .empty { padding: var(--s-4) var(--s-3); border: 1px dashed var(--edge); border-radius: var(--r-card); }
-/* Covers the masthead's content area, so it keeps the same margins as the page */
+/* Sits at the bottom, over the list, so the search and view buttons stay reachable */
 .toast {
-  position: absolute;
-  z-index: 3;
-  inset: var(--s-3) var(--s-3) var(--s-2);
+  position: fixed;
+  z-index: 5;
+  right: var(--s-3);
+  bottom: var(--toast-lift, var(--s-3));
+  left: var(--s-3);
   display: flex;
   align-items: center;
   gap: var(--s-2);
@@ -243,18 +247,23 @@ label { display: grid; gap: var(--s-1); font-weight: 600; }
   border-radius: var(--r-card);
   background: var(--ink);
   color: #fff;
+  box-shadow: 0 8px 24px #00000040;
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  transform: translateY(calc(-1 * var(--s-2)));
+  transform: translateY(var(--s-2));
   transition: opacity .16s, transform .16s, visibility 0s .16s;
 }
-.toast.show { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; }
+.toast.show { opacity: 1; visibility: visible; transform: none; transition-delay: 0s; pointer-events: auto; }
 .toast:has(#status.error) { background: var(--fill); color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 var(--ink); }
 #status { flex: 1; min-width: 0; padding-block: var(--s-1); overflow-wrap: anywhere; }
 #undo { background: #ffffff2e; color: #fff; pointer-events: auto; }
 #undo:hover { background: #ffffff47; }
 #undo:focus-visible { outline-color: #fff; }
+#dismiss-toast { flex: none; background: transparent; color: inherit; }
+#dismiss-toast:hover { background: #ffffff2e; }
+.toast:has(#status.error) #dismiss-toast:hover { background: #0000001a; }
+#dismiss-toast:focus-visible { outline-color: currentColor; }
 .dialog-status { padding: var(--s-2) var(--s-3); border-radius: var(--s-2); }
 .dialog-status.error { background: var(--fill); color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 var(--ink); }
 .dialog-status:empty { margin: 0; padding: 0; }
